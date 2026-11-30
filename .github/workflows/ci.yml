@@ -8,8 +8,10 @@ name: CI/CD
 #              SSH_USER     the deploy user (needs write on DEPLOY_PATH)
 #              SSH_KEY      that user's *private* key, whole file including
 #                           the BEGIN/END lines
+#              SSH_PASSPHRASE  the key's passphrase, if it has one
 #
-#   Variables  DEPLOY_PATH  checkout path on the server, default /srv/splitly-api
+#   Variables  DEPLOY_PATH  checkout path on the server, default
+#                           /home/yunush/expenses-tracker-backend
 #              APP_PORT     port the API listens on, default 5000
 #              SSH_PORT     default 22
 #
@@ -190,6 +192,9 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
+          # SSH_KEY is passphrase-protected; without this the action fails with
+          # "ssh.ParsePrivateKey: this private key is passphrase protected".
+          passphrase: ${{ secrets.SSH_PASSPHRASE }}
           port: ${{ vars.SSH_PORT || 22 }}
           # npm ci twice (release, then a possible rollback) plus the health
           # poll can outrun the 10m default on a small box.
@@ -199,7 +204,27 @@ jobs:
           envs: GITHUB_SHA
           script: |
             set -euo pipefail
-            cd "${{ vars.DEPLOY_PATH || '/srv/splitly-api' }}"
+
+            # The one place the server path lives. Override with the DEPLOY_PATH
+            # repository variable rather than editing this line.
+            DEPLOY_PATH="${{ vars.DEPLOY_PATH || '/home/yunush/expenses-tracker-backend' }}"
+            APP_PORT="${{ vars.APP_PORT || 5000 }}"
+
+            if [ ! -d "$DEPLOY_PATH/.git" ]; then
+              echo "[deploy] $DEPLOY_PATH is not a git checkout on this server. Set the DEPLOY_PATH variable to where the backend is cloned."
+              exit 1
+            fi
+
+            # The release runs as whoever owns the checkout, not as the SSH user.
+            # Logging in as root against a checkout owned by another user would make
+            # git refuse it ("dubious ownership"), and pm2 would talk to root's own
+            # daemon instead of the one actually running the API.
+            OWNER=$(stat -c %U "$DEPLOY_PATH")
+            echo "[deploy] $DEPLOY_PATH is owned by $OWNER; SSH user is $(id -un)"
+
+            RELEASE=$(cat <<'EOF'
+            set -euo pipefail
+            cd "$DEPLOY_PATH"
 
             # Remembered before anything changes, so the rollback below has
             # somewhere to go back to.
@@ -226,7 +251,7 @@ jobs:
 
             echo "[deploy] waiting for the new process to answer"
             for i in $(seq 1 30); do
-              if curl -fsS "http://127.0.0.1:${{ vars.APP_PORT || 5000 }}/" > /dev/null; then
+              if curl -fsS "http://127.0.0.1:${APP_PORT}/" > /dev/null; then
                 echo "[deploy] healthy on attempt $i"
                 exit 0
               fi
@@ -242,3 +267,16 @@ jobs:
             npm ci --omit=dev
             pm2 reload ecosystem.config.js --update-env
             exit 1
+            EOF
+            )
+
+            {
+              printf 'export GITHUB_SHA=%q DEPLOY_PATH=%q APP_PORT=%q\n' "$GITHUB_SHA" "$DEPLOY_PATH" "$APP_PORT"
+              printf '%s\n' "$RELEASE"
+            } | if [ "$(id -un)" = "$OWNER" ]; then
+              bash -s
+            else
+              # -i gives a login shell, so the owner's PATH (where node, npm and pm2
+              # live) is loaded.
+              sudo -iu "$OWNER" bash -s
+            fi
