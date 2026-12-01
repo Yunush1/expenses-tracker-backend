@@ -87,14 +87,16 @@ exports.listForRender = asyncHandler(async (req, res) => {
 /* -------------------------------- Admin --------------------------------- */
 
 exports.adminList = asyncHandler(async (req, res) => {
-  const { page, limit, status, q } = req.validatedQuery;
-  const { items, total } = await blogService.listAll({ page, limit, status, q });
+  const { page, limit, status, q, sortBy, order } = req.validatedQuery;
+  const { items, total } = await blogService.listAll({ page, limit, status, q, sortBy, order });
 
   return ok(res, {
     posts: items.map(toAdminCardDTO),
     page,
     limit,
     total,
+    sortBy,
+    order,
     totalPages: Math.max(1, Math.ceil(total / limit)),
     /**
      * Whether publishing will actually rebuild the site.

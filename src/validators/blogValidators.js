@@ -179,10 +179,20 @@ const listQuery = z.object({
   tag: z.string().trim().toLowerCase().max(LIMITS.BLOG_TAG_MAX).optional(),
 });
 
-/** The admin listing, which can also see drafts and search. */
+/** Which date the admin list is ordered by. */
+const ADMIN_SORT_FIELDS = ["updated", "created", "published"];
+
+/**
+ * The admin listing, which can also see drafts, search, and choose its order.
+ *
+ * Defaults to "last edited, newest first" — the list's original behaviour — so
+ * a client that sends neither `sortBy` nor `order` sees no change.
+ */
 const adminListQuery = listQuery.extend({
   status: z.enum([BLOG_STATUS.DRAFT, BLOG_STATUS.PUBLISHED]).optional(),
   q: z.string().trim().max(200).optional(),
+  sortBy: z.enum(ADMIN_SORT_FIELDS).default("updated"),
+  order: z.enum(["desc", "asc"]).default("desc"),
 });
 
 module.exports = {
@@ -194,5 +204,6 @@ module.exports = {
   idParams,
   listQuery,
   adminListQuery,
+  ADMIN_SORT_FIELDS,
   slugify,
 };

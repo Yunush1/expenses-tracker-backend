@@ -28,7 +28,7 @@ const PUBLIC = Object.freeze({ status: BLOG_STATUS.PUBLISHED });
  * long posts is megabytes of JSON for a page that shows two lines of each.
  */
 const LIST_FIELDS =
-  "slug title metaTitle metaDescription excerpt coverImage coverImageAlt tags status publishedAt contentUpdatedAt updatedAt authorName wordCount noindex views";
+  "slug title metaTitle metaDescription excerpt coverImage coverImageAlt tags status publishedAt contentUpdatedAt createdAt updatedAt authorName wordCount noindex views";
 
 const findBySlug = (slug) => BlogPost.findOne({ slug: String(slug).toLowerCase() });
 
@@ -80,14 +80,36 @@ const listPublished = async ({ page = 1, limit = 12, tag = null } = {}) => {
   return { items, total };
 };
 
+const SORT_FIELD = { updated: "updatedAt", created: "createdAt", published: "publishedAt" };
+
 /**
- * The admin index — drafts included, optionally searched.
+ * The Mongo sort for an admin list order.
  *
- * Sorted by `updatedAt`, not `publishedAt`, because this list answers "what was
- * I working on" rather than "what is live", and most drafts have no publish date
- * at all to sort by.
+ * `_id` breaks ties so a page boundary never shows a post twice or skips one
+ * when two posts share a timestamp. Drafts have no `publishedAt`; Mongo orders
+ * missing values lowest, so they come last newest-first and first oldest-first.
  */
-const listAll = async ({ page = 1, limit = 20, status = null, q = null } = {}) => {
+const adminSort = (sortBy = "updated", order = "desc") => {
+  const direction = order === "asc" ? 1 : -1;
+  return { [SORT_FIELD[sortBy] || SORT_FIELD.updated]: direction, _id: direction };
+};
+
+/**
+ * The admin index — drafts included, optionally searched, in the chosen order.
+ *
+ * Defaults to `updatedAt` newest-first, because by default this list answers
+ * "what was I working on" rather than "what is live", and most drafts have no
+ * publish date at all to sort by. The author can switch to created or published
+ * date, either direction.
+ */
+const listAll = async ({
+  page = 1,
+  limit = 20,
+  status = null,
+  q = null,
+  sortBy = "updated",
+  order = "desc",
+} = {}) => {
   const filter = {};
   if (status) filter.status = status;
   if (q) filter.$text = { $search: q };
@@ -95,7 +117,7 @@ const listAll = async ({ page = 1, limit = 20, status = null, q = null } = {}) =
   const [items, total] = await Promise.all([
     BlogPost.find(filter)
       .select(LIST_FIELDS)
-      .sort({ updatedAt: -1 })
+      .sort(adminSort(sortBy, order))
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),
@@ -178,6 +200,7 @@ module.exports = {
   slugExists,
   listPublished,
   listAll,
+  adminSort,
   listForRender,
   findRelated,
   findRecent,

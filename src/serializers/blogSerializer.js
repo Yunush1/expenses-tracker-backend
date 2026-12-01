@@ -102,6 +102,7 @@ const toAdminPostDTO = (post) => ({
 const toAdminCardDTO = (post) => ({
   ...toCardDTO(post),
   status: post.status,
+  createdAt: post.createdAt,
   noindex: Boolean(post.noindex),
   views: post.views || 0,
   wordCount: post.wordCount || 0,
