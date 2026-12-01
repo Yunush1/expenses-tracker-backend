@@ -12,7 +12,7 @@
  * never reach a database that is read for something else. Same list the
  * frontend's analytics.js redacts for Google Analytics, plus `/s/`.
  */
-const CAPABILITY_PREFIXES = ["/g/", "/join/", "/sheet/", "/s/"];
+const CAPABILITY_PREFIXES = ["/g/", "/join/", "/sheet/", "/s/", "/c/", "/k/"];
 
 /** Letters, digits and the punctuation real routes use. Anything else is noise. */
 const SAFE_PATH = /^\/[a-z0-9\-_/.:]*$/;

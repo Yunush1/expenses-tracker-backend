@@ -11,6 +11,7 @@ const blogRoutes = require("./blogRoutes");
 const rateRoutes = require("./rateRoutes");
 const shareLinkRoutes = require("./shareLinkRoutes");
 const statsRoutes = require("./statsRoutes");
+const poolRoutes = require("./poolRoutes");
 
 const router = express.Router();
 
@@ -75,5 +76,8 @@ router.use("/sheets", sheetRoutes);
 router.use("/blog", blogRoutes);
 // Site visits (public beacon) and the operator's visitors & usage overview.
 router.use("/stats", statsRoutes);
+// Money collections and kitties: link to read, owner token to edit (routes/poolRoutes.js).
+router.use("/collections", poolRoutes.collections);
+router.use("/kitties", poolRoutes.kitties);
 
 module.exports = router;
