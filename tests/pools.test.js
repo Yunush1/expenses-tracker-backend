@@ -1,0 +1,137 @@
+process.env.MONGO_URI = process.env.MONGO_URI || "mongodb://localhost/test";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const { addMonths, isMonth, schedule, endMonth } = require("../src/utils/kittySchedule");
+const { newOwnerToken, hashOwnerToken, ownerTokenMatches } = require("../src/utils/ownerToken");
+const v = require("../src/validators/poolValidators");
+const Collection = require("../src/models/collection");
+const collectionService = require("../src/services/collectionService");
+const { normalizePath } = require("../src/utils/siteStats");
+
+test("addMonths crosses year boundaries both ways", () => {
+  assert.equal(addMonths("2026-11", 3), "2027-02");
+  assert.equal(addMonths("2026-12", 1), "2027-01");
+  assert.equal(addMonths("2027-01", -1), "2026-12");
+  assert.equal(addMonths("2026-05", 0), "2026-05");
+  assert.equal(endMonth("2026-12", 12), "2027-11");
+});
+
+test("isMonth only accepts YYYY-MM", () => {
+  assert.ok(isMonth("2026-12"));
+  for (const bad of ["2026-13", "2026-00", "2026-1", "26-12", "", null, 202612]) assert.ok(!isMonth(bad));
+});
+
+test("schedule gives each member one turn in payout order and tracks who paid", () => {
+  const members = [
+    { _id: "a", name: "Asha" },
+    { _id: "b", name: "Bilal" },
+    { _id: "c", name: "Chitra" },
+  ];
+  const rows = schedule({
+    startMonth: "2026-12",
+    members,
+    payoutOrder: ["c", "a", "b", "gone"],
+    payments: [
+      { month: "2026-12", memberId: "a" },
+      { month: "2026-12", memberId: "b" },
+      { month: "2027-01", memberId: "c" },
+    ],
+  });
+  assert.deepEqual(rows.map((r) => [r.month, r.recipientName]), [
+    ["2026-12", "Chitra"],
+    ["2027-01", "Asha"],
+    ["2027-02", "Bilal"],
+  ]);
+  assert.deepEqual(rows[0].paidBy, ["a", "b"]);
+  assert.equal(rows[0].paidCount, 2);
+  assert.equal(rows[0].memberCount, 3);
+  assert.equal(rows[2].paidCount, 0);
+});
+
+test("owner token: matches its own hash only", () => {
+  const token = newOwnerToken();
+  assert.ok(token.length >= 30);
+  const hash = hashOwnerToken(token);
+  assert.ok(ownerTokenMatches(token, hash));
+  assert.ok(!ownerTokenMatches(newOwnerToken(), hash));
+  assert.ok(!ownerTokenMatches("", hash));
+  assert.ok(!ownerTokenMatches(token, ""));
+  assert.ok(!ownerTokenMatches(token, "abcd"));
+});
+
+test("createCollection validates and normalises", () => {
+  const ok = v.createCollection.parse({ title: " Goa trip ", organizerName: "Ria", upiId: " Ria@OKAxis " });
+  assert.equal(ok.title, "Goa trip");
+  assert.equal(ok.upiId, "ria@okaxis");
+  assert.equal(ok.amountMinor, 0);
+  assert.equal(ok.allowJoin, true);
+  assert.ok(!v.createCollection.safeParse({ title: "", organizerName: "Ria" }).success);
+  assert.ok(!v.createCollection.safeParse({ title: "x", organizerName: "Ria", upiId: "not a upi" }).success);
+  assert.ok(!v.createCollection.safeParse({ title: "x", organizerName: "Ria", amountMinor: 10.5 }).success);
+});
+
+test("createKitty needs two members, a month and a positive amount", () => {
+  const base = { name: "Office BC", organizerName: "Ria", contributionMinor: 500000, startMonth: "2026-12", members: ["A", "B"] };
+  assert.ok(v.createKitty.safeParse(base).success);
+  assert.ok(!v.createKitty.safeParse({ ...base, members: ["A"] }).success);
+  assert.ok(!v.createKitty.safeParse({ ...base, startMonth: "Dec 2026" }).success);
+  assert.ok(!v.createKitty.safeParse({ ...base, contributionMinor: 0 }).success);
+});
+
+test("updates require the owner token", () => {
+  assert.ok(!v.updateCollection.safeParse({ closed: true }).success);
+  assert.ok(!v.updateKitty.safeParse({ name: "x" }).success);
+  assert.ok(v.ownerOnly.safeParse({ ownerToken: newOwnerToken() }).success);
+});
+
+test("serialize totals count only confirmed money", () => {
+  const doc = new Collection({
+    title: "Farewell gift",
+    organizerName: "Ria",
+    amountMinor: 50000,
+    people: [
+      { name: "A", status: "CONFIRMED" },
+      { name: "B", status: "CONFIRMED", paidMinor: 70000 },
+      { name: "C", status: "CLAIMED" },
+      { name: "D" },
+    ],
+  });
+  const out = collectionService.serialize(doc);
+  assert.equal(out.totals.people, 4);
+  assert.equal(out.totals.confirmed, 2);
+  assert.equal(out.totals.claimed, 1);
+  assert.equal(out.totals.collectedMinor, 120000);
+  assert.equal(out.totals.expectedMinor, 200000);
+  assert.equal(out.ownerTokenHash, undefined);
+  assert.match(out.code, /^[0-9A-Za-z]{10}$/);
+});
+
+test("claim never downgrades a confirmed payment, and owner actions need the token", async (t) => {
+  const token = newOwnerToken();
+  const doc = new Collection({
+    title: "Gift",
+    organizerName: "Ria",
+    ownerTokenHash: hashOwnerToken(token),
+    people: [{ name: "A", status: "CONFIRMED" }, { name: "B" }],
+  });
+  doc.save = async () => doc;
+  const query = { select: () => query, then: (resolve) => resolve(doc) };
+  t.mock.method(Collection, "findOne", () => query);
+
+  const [a, b] = doc.people.map((p) => String(p._id));
+  let out = await collectionService.claim(doc.code, a);
+  assert.equal(out.people[0].status, "CONFIRMED");
+  out = await collectionService.claim(doc.code, b);
+  assert.equal(out.people[1].status, "CLAIMED");
+
+  await assert.rejects(collectionService.update(doc.code, { ownerToken: newOwnerToken(), closed: true }), /organiser/);
+  out = await collectionService.update(doc.code, { ownerToken: token, setStatus: [{ personId: b, status: "CONFIRMED" }] });
+  assert.equal(out.totals.confirmed, 2);
+});
+
+test("collection and kitty links are redacted in stats", () => {
+  assert.equal(normalizePath("/c/AbC123xyz0"), "/c/:code");
+  assert.equal(normalizePath("/k/AbC123xyz0"), "/k/:code");
+});
