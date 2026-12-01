@@ -179,6 +179,8 @@ test("overview fills every day of the range and sums the windows", async () => {
   stub(Member, "aggregate", async () => []);
   stub(User, "aggregate", async () => [{ _id: "2026-11-27", n: 1 }]);
   stub(Settlement, "aggregate", async () => []);
+  // The activation funnel reads the cohort with Group.find; an empty cohort is enough here.
+  stub(Group, "find", () => ({ lean: async () => [] }));
   stub(Group, "countDocuments", async (filter) => (filter.lastActivityAt ? 3 : 40));
   stub(Expense, "countDocuments", async () => 500);
   stub(Member, "estimatedDocumentCount", async () => 120);
@@ -204,7 +206,63 @@ test("overview fills every day of the range and sums the windows", async () => {
     assert.equal(data.sources[0].key, "search");
     assert.deepEqual(data.allTime, { groups: 40, expenses: 500, members: 120, accounts: 15 });
     assert.deepEqual(data.activeGroups, { last7: 3, last30: 3 });
+    assert.equal(data.funnel.steps[0].count, 0);
+    assert.equal(data.funnel.newVisitors, data.range.newVisitors);
   } finally {
     for (const [obj, name, fn] of stubs.reverse()) obj[name] = fn;
   }
 });
+
+/* ------------------------------ computeFunnel ----------------------------- */
+{
+  const { computeFunnel } = require("../src/utils/siteStats");
+  const DAY = 86400000;
+  const now = new Date("2026-12-01T12:00:00Z");
+  const ago = (days) => new Date(now.getTime() - days * DAY);
+
+  test("funnel: walks one cohort through every step", () => {
+    const groups = [
+      { id: "a", createdAt: ago(20) }, // shared, activated, came back in week 2
+      { id: "b", createdAt: ago(20) }, // shared, activated, quiet in week 2
+      { id: "c", createdAt: ago(3) }, // too young for week 2
+      { id: "d", createdAt: ago(30) }, // solo, never used
+    ];
+    const result = computeFunnel(
+      {
+        groups,
+        membersByGroup: { a: 4, b: 2, c: 3, d: 1 },
+        expensesByGroup: { a: 12, b: 5, c: 2 },
+        activityByGroup: {
+          a: [ago(10)], // day 10 of a group made 20 days ago: inside week 2
+          b: [ago(19), ago(2)], // day 1 and day 18: both outside
+        },
+      },
+      now
+    );
+    const byKey = Object.fromEntries(result.steps.map((s) => [s.key, s]));
+    assert.equal(byKey.created.count, 4);
+    assert.deepEqual([byKey.shared.count, byKey.shared.of, byKey.shared.pct], [3, 4, 75]);
+    assert.deepEqual([byKey.activated.count, byKey.activated.pct], [2, 50]);
+    // c is excluded from the denominator rather than counted as a failure.
+    assert.deepEqual([byKey.returned.count, byKey.returned.of, byKey.returned.pct], [1, 3, 33.3]);
+  });
+
+  test("funnel: week 2 is days 7 to 13, boundaries included and excluded correctly", () => {
+    const created = ago(30);
+    const at = (d) => new Date(created.getTime() + d * DAY);
+    const run = (t) =>
+      computeFunnel({ groups: [{ id: "g", createdAt: created }], activityByGroup: { g: [t] } }, now)
+        .steps[3].count;
+    assert.equal(run(at(7)), 1);
+    assert.equal(run(at(13.99)), 1);
+    assert.equal(run(at(6.99)), 0);
+    assert.equal(run(at(14)), 0);
+  });
+
+  test("funnel: an empty cohort has no rates instead of dividing by zero", () => {
+    const result = computeFunnel({ groups: [] }, now);
+    assert.equal(result.steps[0].count, 0);
+    assert.equal(result.steps[1].pct, null);
+    assert.equal(result.steps[3].pct, null);
+  });
+}

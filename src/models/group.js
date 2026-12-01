@@ -96,6 +96,15 @@ const groupSchema = new mongoose.Schema(
       enum: Object.values(GROUP_STATUS),
       default: GROUP_STATUS.ACTIVE,
     },
+    /**
+     * The last month (`YYYY-MM`) whose recap push was sent for this group.
+     * Claimed before sending so a month is recapped at most once
+     * (services/monthlyRecapService.js).
+     */
+    recapSentFor: {
+      type: String,
+      default: "",
+    },
     lastActivityAt: {
       type: Date,
       default: Date.now,

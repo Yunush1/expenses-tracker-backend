@@ -2,6 +2,7 @@ const cron = require("node-cron");
 const dailyNudgeService = require("./../services/dailyNudgeService");
 const ledgerReminderService = require("./../services/ledgerReminderService");
 const joinRequestService = require("./../services/joinRequestService");
+const monthlyRecapService = require("./../services/monthlyRecapService");
 const { isPushEnabled } = require("../config/firebase");
 const config = require("../config/env");
 const logger = require("../utils/logger");
@@ -55,6 +56,12 @@ const tick = async () => {
        * not anybody was ever notified about it (docs/13-JOIN-APPROVAL.md §6).
        */
       joinRequestService.expireStale(),
+      /**
+       * The month-end recap (services/monthlyRecapService.js). It decides its
+       * own window and claims each group per month, so running it every tick
+       * costs one indexed query outside those few days.
+       */
+      monthlyRecapService.run(),
     ]);
 
     for (const result of results) {
