@@ -123,7 +123,82 @@ const dayRange = (today, days) => {
   return out;
 };
 
+/**
+ * The activation funnel, computed from per-group facts.
+ *
+ * One cohort — the groups created in the range — walked through the steps a
+ * group has to pass to become a habit rather than a one-off:
+ *
+ *   created -> a second person joined -> 5 expenses -> active again in week 2
+ *
+ * "Week 2" is days 7 to 13 after creation, and only groups at least 14 days
+ * old can have reached it. Counting younger groups as failures would make the
+ * last step look worse every time the range includes recent days, so that step
+ * carries its own denominator (`eligible`).
+ *
+ * @param {{ id: string, createdAt: Date }[]} groups
+ * @param {Record<string, number>} membersByGroup  active members per group id
+ * @param {Record<string, number>} expensesByGroup live expenses per group id
+ * @param {Record<string, Date[]>} activityByGroup  expense/settlement times per group id
+ */
+const ACTIVATION_EXPENSES = 5;
+const DAY_MS = 86400000;
+
+const computeFunnel = ({ groups, membersByGroup = {}, expensesByGroup = {}, activityByGroup = {} }, now = new Date()) => {
+  let shared = 0;
+  let activated = 0;
+  let eligible = 0;
+  let returned = 0;
+
+  for (const { id, createdAt } of groups) {
+    const created = new Date(createdAt).getTime();
+    if ((membersByGroup[id] || 0) >= 2) shared += 1;
+    if ((expensesByGroup[id] || 0) >= ACTIVATION_EXPENSES) activated += 1;
+
+    if (now.getTime() - created >= 14 * DAY_MS) {
+      eligible += 1;
+      const from = created + 7 * DAY_MS;
+      const to = created + 14 * DAY_MS;
+      const times = activityByGroup[id] || [];
+      if (times.some((t) => {
+        const at = new Date(t).getTime();
+        return at >= from && at < to;
+      })) {
+        returned += 1;
+      }
+    }
+  }
+
+  const rate = (n, d) => (d > 0 ? Math.round((n / d) * 1000) / 10 : null);
+  const created = groups.length;
+
+  return {
+    activationExpenses: ACTIVATION_EXPENSES,
+    steps: [
+      { key: "created", label: "Groups created", count: created, of: null, pct: null },
+      { key: "shared", label: "A 2nd person joined", count: shared, of: created, pct: rate(shared, created) },
+      {
+        key: "activated",
+        label: `${ACTIVATION_EXPENSES}+ expenses added`,
+        count: activated,
+        of: created,
+        pct: rate(activated, created),
+      },
+      {
+        key: "returned",
+        label: "Active again in week 2",
+        count: returned,
+        of: eligible,
+        pct: rate(returned, eligible),
+        note: "Only groups at least 14 days old",
+      },
+    ],
+  };
+};
+
 module.exports = {
+  computeFunnel,
+  ACTIVATION_EXPENSES,
   CAPABILITY_PREFIXES,
   normalizePath,
   classifySource,

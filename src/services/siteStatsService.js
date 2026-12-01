@@ -6,8 +6,9 @@ const User = require("../models/user");
 const Settlement = require("../models/settlement");
 const config = require("../config/env");
 const { localDateString, startOfLocalDay } = require("../utils/localTime");
-const { normalizePath, classifySource, dayRange } = require("../utils/siteStats");
-const { GROUP_STATUS } = require("../constants");
+const { normalizePath, classifySource, dayRange, computeFunnel } = require("../utils/siteStats");
+const { GROUP_STATUS, ACTIVITY_TYPES } = require("../constants");
+const Activity = require("../models/activity");
 
 /**
  * Site visits and product usage, for the operator's admin screen.
@@ -115,6 +116,59 @@ const topKeys = async (dim, fromDay, limit) => {
   return rows.map(({ _id, ...rest }) => ({ key: _id, ...rest }));
 };
 
+/**
+ * Activation funnel for the groups created since `since` (utils/siteStats.js).
+ *
+ * Three grouped aggregations over the cohort's ids, each returning one small
+ * row per group, so the cost scales with the number of new groups rather than
+ * with the size of the expense collection. The week-2 check only needs
+ * activity from 7 to 14 days after each group was made, so activity older than
+ * `since + 7 days` is never read.
+ */
+const RETURN_TYPES = [ACTIVITY_TYPES.EXPENSE_ADDED, ACTIVITY_TYPES.SETTLEMENT_RECORDED];
+
+const activationFunnel = async (since, now = new Date()) => {
+  const groups = await Group.find(
+    { createdAt: { $gte: since }, status: { $ne: GROUP_STATUS.DELETED } },
+    { _id: 1, createdAt: 1 }
+  ).lean();
+  if (groups.length === 0) return computeFunnel({ groups: [] }, now);
+
+  const ids = groups.map((g) => g._id);
+  const [members, expenses, activity] = await Promise.all([
+    Member.aggregate([
+      { $match: { groupId: { $in: ids }, isActive: { $ne: false } } },
+      { $group: { _id: "$groupId", n: { $sum: 1 } } },
+    ]),
+    Expense.aggregate([
+      { $match: { groupId: { $in: ids }, isDeleted: { $ne: true } } },
+      { $group: { _id: "$groupId", n: { $sum: 1 } } },
+    ]),
+    Activity.aggregate([
+      {
+        $match: {
+          groupId: { $in: ids },
+          type: { $in: RETURN_TYPES },
+          createdAt: { $gte: new Date(since.getTime() + 7 * 86400000) },
+        },
+      },
+      { $group: { _id: "$groupId", at: { $push: "$createdAt" } } },
+    ]),
+  ]);
+
+  const byId = (rows, field) => Object.fromEntries(rows.map((row) => [String(row._id), row[field]]));
+
+  return computeFunnel(
+    {
+      groups: groups.map((g) => ({ id: String(g._id), createdAt: g.createdAt })),
+      membersByGroup: byId(members, "n"),
+      expensesByGroup: byId(expenses, "n"),
+      activityByGroup: byId(activity, "at"),
+    },
+    now
+  );
+};
+
 const sum = (rows, field) => rows.reduce((total, row) => total + (row[field] || 0), 0);
 
 /**
@@ -146,6 +200,7 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
     totalUsers,
     activeGroups7,
     activeGroups30,
+    funnel,
   ] = await Promise.all([
     SiteVisit.find({ dim: "total", key: "all", day: { $gte: fromDay } }).lean(),
     topKeys("path", fromDay, 20),
@@ -161,6 +216,7 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
     User.estimatedDocumentCount(),
     Group.countDocuments({ ...notDeletedGroup, lastActivityAt: { $gte: weekAgo } }),
     Group.countDocuments({ ...notDeletedGroup, lastActivityAt: { $gte: monthAgo } }),
+    activationFunnel(since, now),
   ]);
 
   const visitsByDay = Object.fromEntries(visitDocs.map((doc) => [doc.day, doc]));
@@ -206,7 +262,9 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
       accounts: totalUsers,
     },
     activeGroups: { last7: activeGroups7, last30: activeGroups30 },
+    // New visitors sit above the funnel's first step: who arrived, then who made a group.
+    funnel: { newVisitors: sum(series, "newVisitors"), ...funnel },
   };
 };
 
-module.exports = { recordVisit, overview, TIME_ZONE };
+module.exports = { recordVisit, overview, activationFunnel, TIME_ZONE };
