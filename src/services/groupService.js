@@ -7,7 +7,7 @@ const balanceService = require("./balanceService");
 const entitlementService = require("./entitlementService");
 const cycleService = require("./cycleService");
 const expenseRepository = require("../repositories/expenseRepository");
-const { cycleOf, canRestoreMonthLock } = require("../utils/periodDues");
+const { cycleOf, canRestoreMonthLock, periodKeyOf } = require("../utils/periodDues");
 const { localDateString } = require("../utils/localTime");
 const { generateInviteCode } = require("../utils/inviteCode");
 const { generateJoinCode, normalizeJoinCode, isValidJoinCode } = require("../utils/joinCode");
@@ -347,7 +347,7 @@ const applyCycleChanges = async (group, { balanceCycle, startDate, endDate, rest
     }
     if (!canRestoreMonthLock(group)) {
       throw new BadRequestError(
-        "Only a continuous split can switch back to the month lock.",
+        "Only a continuous split, or one that turned monthly after it had expenses, can switch back to the month lock.",
         ERROR_CODES.NOT_CONTINUOUS
       );
     }
@@ -358,6 +358,7 @@ const applyCycleChanges = async (group, { balanceCycle, startDate, endDate, rest
      * lock comes back. Dates and any close go with it: they belong to Continuous.
      */
     update.balanceCycle = null;
+    update.monthlyFrom = null;
     update.startDate = null;
     update.endDate = null;
     update.closedAt = null;
@@ -370,14 +371,26 @@ const applyCycleChanges = async (group, { balanceCycle, startDate, endDate, rest
 
   if (balanceCycle && balanceCycle !== group.balanceCycle) {
     const legacyToContinuous = !group.balanceCycle && balanceCycle === BALANCE_CYCLES.CONTINUOUS;
-    if (!legacyToContinuous && (await expenseRepository.existsInGroup(group._id))) {
+    /*
+     * Turning monthly is allowed with history: it starts *this* month, and
+     * everything before becomes one opening due per person — what the running
+     * balance already says people owe (utils/periodDues.js `foldOpening`). Going
+     * the other way with history stays locked: monthly dues, requests and
+     * carry-forwards would have nothing to mean in a running balance.
+     */
+    const toMonthly = balanceCycle === BALANCE_CYCLES.MONTHLY;
+    const hasHistory = await expenseRepository.existsInGroup(group._id);
+    if (!legacyToContinuous && !toMonthly && hasHistory) {
       throw new ConflictError(
         "The balance cycle can only be changed before the first expense is added.",
         ERROR_CODES.CYCLE_LOCKED
       );
     }
     update.balanceCycle = balanceCycle;
-    if (balanceCycle === BALANCE_CYCLES.MONTHLY) {
+    if (toMonthly) {
+      update.monthlyFrom = hasHistory
+        ? periodKeyOf(new Date(), config.expensePeriod.timeZone)
+        : null;
       update.startDate = null;
       update.endDate = null;
       update.closedAt = null;
@@ -480,6 +493,8 @@ const updateGroup = async ({
         ? `${actor.name} ${joinCodeChange} the group's join code`
         : monthLockRestored
           ? `${actor.name} switched this split back to one running balance with past months locked`
+          : cycleChanged && update.monthlyFrom
+            ? `${actor.name} made this a monthly split from this month — earlier months are now one due per person`
           : cycleChanged
           ? `${actor.name} made this a ${update.balanceCycle === BALANCE_CYCLES.MONTHLY ? "monthly" : "continuous"} split`
           : `${actor.name} updated the group details`,

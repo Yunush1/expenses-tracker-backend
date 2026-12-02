@@ -321,3 +321,71 @@ test("property: any mix of expenses, payments, offsets and merges stays consiste
     assertConsistent(expenses, settlements);
   }
 });
+
+/* ---------------- Turning monthly with history (group.monthlyFrom) ---------------- */
+
+test("months before monthlyFrom fold into one opening due per person", () => {
+  // Criss-crossing pairwise dues across old months, like a running-balance
+  // group's history: A1 → A3 400 in Oct, A3 → A2 300 in Oct, A2 → A3 500 in Nov,
+  // A1 → A2 100 in Nov. Nets before December: A1 -500, A2 -100, A3 +600.
+  const debts = [
+    { periodKey: "2026-10", fromMemberId: A1, toMemberId: A3, amountMinor: 400 },
+    { periodKey: "2026-10", fromMemberId: A3, toMemberId: A2, amountMinor: 300 },
+    { periodKey: "2026-11", fromMemberId: A2, toMemberId: A3, amountMinor: 500 },
+    { periodKey: "2026-11", fromMemberId: A1, toMemberId: A2, amountMinor: 100 },
+    { periodKey: "2026-12", fromMemberId: A2, toMemberId: A1, amountMinor: 50 },
+  ];
+
+  const dues = dues$.buildDues({ debts, settlements: [], timeZone: TZ, openingBefore: "2026-12" });
+  const opening = dues.filter((due) => due.isOpening);
+
+  assert.deepEqual(
+    opening.map(({ periodKey, fromMemberId, toMemberId, amountMinor }) => ({ periodKey, fromMemberId, toMemberId, amountMinor })),
+    [
+      { periodKey: "2026-11", fromMemberId: A1, toMemberId: A3, amountMinor: 500 },
+      { periodKey: "2026-11", fromMemberId: A2, toMemberId: A3, amountMinor: 100 },
+    ]
+  );
+  // December is untouched and still its own month.
+  assert.deepEqual(
+    dues.filter((due) => due.periodKey === "2026-12").map((due) => [due.fromMemberId, due.toMemberId, due.amountMinor]),
+    [[A2, A1, 50]]
+  );
+});
+
+test("the opening equals the running balance, payments included", () => {
+  const debts = [
+    { periodKey: "2026-09", fromMemberId: A1, toMemberId: A2, amountMinor: 1000 },
+    { periodKey: "2026-10", fromMemberId: A1, toMemberId: A2, amountMinor: 600 },
+  ];
+  // An untagged legacy payment in October, and a later one aimed at the opening.
+  const settlements = [
+    { fromMemberId: A1, toMemberId: A2, amountMinor: 700, settledAt: new Date("2026-10-20T10:00:00Z"), allocations: [] },
+    { fromMemberId: A1, toMemberId: A2, amountMinor: 300, allocations: [{ periodKey: "2026-11", amountMinor: 300 }] },
+  ];
+
+  const dues = dues$.buildDues({ debts, settlements, timeZone: TZ, openingBefore: "2026-12" });
+  assert.deepEqual(
+    dues.map(({ periodKey, fromMemberId, toMemberId, amountMinor, isOpening }) => ({ periodKey, fromMemberId, toMemberId, amountMinor, isOpening })),
+    [{ periodKey: "2026-11", fromMemberId: A1, toMemberId: A2, amountMinor: 600, isOpening: true }]
+  );
+});
+
+test("an opening that nets to zero leaves no due", () => {
+  const debts = [
+    { periodKey: "2026-10", fromMemberId: A1, toMemberId: A2, amountMinor: 500 },
+    { periodKey: "2026-11", fromMemberId: A2, toMemberId: A1, amountMinor: 500 },
+  ];
+  assert.deepEqual(dues$.buildDues({ debts, settlements: [], timeZone: TZ, openingBefore: "2026-12" }), []);
+});
+
+test("previousPeriodKey wraps the year", () => {
+  assert.equal(dues$.previousPeriodKey("2027-01"), "2026-12");
+  assert.equal(dues$.previousPeriodKey("2026-12"), "2026-11");
+});
+
+test("a group that turned monthly with history may go back to the running balance", () => {
+  assert.equal(dues$.canRestoreMonthLock({ balanceCycle: "MONTHLY", monthlyFrom: "2026-12" }), true);
+  assert.equal(dues$.canRestoreMonthLock({ balanceCycle: "MONTHLY", monthlyFrom: null }), false);
+  assert.equal(dues$.canRestoreMonthLock({ balanceCycle: "CONTINUOUS" }), true);
+});

@@ -78,13 +78,17 @@ const assertContinuous = (group) => {
 
 /* --------------------------------- Dues ---------------------------------- */
 
-const computeDuesFresh = async (groupId) => {
+/**
+ * Takes the group, not just its id: a group that turned monthly with history
+ * folds the months before `monthlyFrom` into one opening due per person.
+ */
+const computeDuesFresh = async (group) => {
   const { timeZone } = periodOptions();
   const [debts, settlements] = await Promise.all([
-    expenseRepository.pairDebtsByMonth(groupId, timeZone),
-    settlementRepository.listAllByGroup(groupId),
+    expenseRepository.pairDebtsByMonth(group._id, timeZone),
+    settlementRepository.listAllByGroup(group._id),
   ]);
-  return dues$.buildDues({ debts, settlements, timeZone });
+  return dues$.buildDues({ debts, settlements, timeZone, openingBefore: group.monthlyFrom || null });
 };
 
 /**
@@ -97,7 +101,7 @@ const computeDuesFresh = async (groupId) => {
  * milliseconds stale is how a payment gets allocated to a month somebody else
  * just paid off.
  */
-const computeDues = (groupId) => cacheService.rememberGroup(groupId, "dues", () => computeDuesFresh(groupId));
+const computeDues = (group) => cacheService.rememberGroup(group._id, "dues", () => computeDuesFresh(group));
 
 const loadCounterparty = async (group, actor, memberId) => {
   if (String(memberId) === String(actor._id)) {
@@ -126,7 +130,7 @@ const allocationsFor = async ({ group, fromMemberId, toMemberId, amountMinor, pe
     throw new BadRequestError("That month has not started yet", ERROR_CODES.VALIDATION_ERROR);
   }
 
-  const dues = await computeDuesFresh(group._id);
+  const dues = await computeDuesFresh(group);
   return dues$.allocatePayment({
     dues,
     fromMemberId: String(fromMemberId),
@@ -147,7 +151,7 @@ const allocationsFor = async ({ group, fromMemberId, toMemberId, amountMinor, pe
  * clears exactly the months listed beside it.
  */
 const suggestionsFor = async (group) => {
-  const dues = await computeDues(group._id);
+  const dues = await computeDues(group);
   const pairs = new Map();
 
   for (const due of dues) {
@@ -206,12 +210,15 @@ const describeCycle = (group, now = new Date()) => {
 /** `GET /groups/:code/cycle` — the PRD's "current period". */
 const getCycle = (group) => describeCycle(group);
 
+/** "November 2026", or "Up to November 2026" for the opening due of a group that turned monthly late. */
+const rowLabel = (row) => (row.isOpening ? `Up to ${monthLabel(row.periodKey)}` : monthLabel(row.periodKey));
+
 const personDTO = (person, nameMap, currency, extras = {}) => ({
   member: { id: person.memberId, name: nameMap.get(person.memberId) || "Unknown" },
   iOwe: money(person.iOweMinor, currency),
   owedToMe: money(person.owedToMeMinor, currency),
-  iOweByMonth: person.iOwe.map((row) => ({ periodKey: row.periodKey, label: monthLabel(row.periodKey), ...money(row.amountMinor, currency) })),
-  owedToMeByMonth: person.owedToMe.map((row) => ({ periodKey: row.periodKey, label: monthLabel(row.periodKey), ...money(row.amountMinor, currency) })),
+  iOweByMonth: person.iOwe.map((row) => ({ periodKey: row.periodKey, label: rowLabel(row), ...money(row.amountMinor, currency) })),
+  owedToMeByMonth: person.owedToMe.map((row) => ({ periodKey: row.periodKey, label: rowLabel(row), ...money(row.amountMinor, currency) })),
   ...extras,
 });
 
@@ -251,7 +258,7 @@ const refreshRequests = async (group, dues, current) => {
   return live;
 };
 
-const requestDTO = (request, nameMap, currency, viewerId) => {
+const requestDTO = (request, nameMap, currency, viewerId, monthlyFrom = null) => {
   const nameOf = (memberId) => ({ id: String(memberId), name: nameMap.get(String(memberId)) || "Unknown" });
   const viewer = viewerId ? String(viewerId) : null;
   const pending = request.status === DUE_REQUEST_STATUS.PENDING;
@@ -270,7 +277,7 @@ const requestDTO = (request, nameMap, currency, viewerId) => {
     requested: money(request.amountMinor, currency),
     breakdown: (request.breakdown || []).map((row) => ({
       periodKey: row.periodKey,
-      label: monthLabel(row.periodKey),
+      label: rowLabel({ periodKey: row.periodKey, isOpening: Boolean(monthlyFrom) && row.periodKey < monthlyFrom }),
       ...money(row.amountMinor, currency),
     })),
     /** …and what is owed now. Shown side by side when they differ. */
@@ -299,7 +306,7 @@ const getDues = async (group, member, now = new Date()) => {
 
   const current = currentPeriodKey(now);
   const openFrom = firstOpenPeriodKey(now);
-  const [dues, nameMap] = await Promise.all([computeDues(group._id), memberService.buildNameMap(group._id)]);
+  const [dues, nameMap] = await Promise.all([computeDues(group), memberService.buildNameMap(group._id)]);
   const requests = await refreshRequests(group, dues, current);
   const { currency } = group;
 
@@ -313,7 +320,9 @@ const getDues = async (group, member, now = new Date()) => {
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([periodKey, rows]) => ({
       periodKey,
-      label: monthLabel(periodKey),
+      label: rows.some((row) => row.isOpening) ? `Up to ${monthLabel(periodKey)}` : monthLabel(periodKey),
+      /** The months before the group turned monthly, folded into one due per person. */
+      isOpening: rows.some((row) => row.isOpening),
       isCurrent: periodKey === current,
       /** False while the month is still inside its grace window and may change. */
       isFinal: periodKey < openFrom,
@@ -342,7 +351,7 @@ const getDues = async (group, member, now = new Date()) => {
       return personDTO(person, nameMap, currency, {
         /** The most an OFFSET with this person could cancel, across every month. */
         offsetAvailable: money(offset ? offset.amountMinor : 0, currency),
-        requests: between.map((request) => requestDTO(request, nameMap, currency, me)),
+        requests: between.map((request) => requestDTO(request, nameMap, currency, me, group.monthlyFrom)),
       });
     });
 
@@ -371,7 +380,7 @@ const getDues = async (group, member, now = new Date()) => {
     previousTotal: money(dues$.sumMinor(previousDues), currency),
     periods,
     mine,
-    requests: requests.map((request) => requestDTO(request, nameMap, currency, member?._id)),
+    requests: requests.map((request) => requestDTO(request, nameMap, currency, member?._id, group.monthlyFrom)),
   };
 };
 
@@ -384,7 +393,7 @@ const summaryFor = async (group, member, now = new Date()) => {
   if (!dues$.isMonthly(group)) return { ...cycle, hasOpenDues: null, mine: null };
 
   const current = cycle.currentPeriod.periodKey;
-  const dues = await computeDues(group._id);
+  const dues = await computeDues(group);
   const me = member ? String(member._id) : null;
 
   let mine = null;
@@ -449,7 +458,7 @@ const offsetDues = async ({ group, actor, dto }) => {
   assertMonthly(group);
   const counterparty = await loadCounterparty(group, actor, dto.counterpartyMemberId);
 
-  const dues = await computeDuesFresh(group._id);
+  const dues = await computeDuesFresh(group);
   const plan = dues$.planOffset({
     dues,
     aMemberId: String(actor._id),
@@ -512,7 +521,7 @@ const createRequest = async ({ group, actor, dto }) => {
   const me = String(actor._id);
   const them = String(counterparty._id);
   const current = currentPeriodKey();
-  const dues = await computeDuesFresh(group._id);
+  const dues = await computeDuesFresh(group);
 
   const iOwe = dues$.owedBetween(dues, me, them, { before: current });
   const theyOwe = dues$.owedBetween(dues, them, me, { before: current });
@@ -619,13 +628,13 @@ const createRequest = async ({ group, actor, dto }) => {
     .catch(() => null);
 
   const nameMap = await memberService.buildNameMap(group._id);
-  return requestDTO({ ...request.toObject(), outstandingMinor: available }, nameMap, group.currency, me);
+  return requestDTO({ ...request.toObject(), outstandingMinor: available }, nameMap, group.currency, me, group.monthlyFrom);
 };
 
 /** `GET /groups/:code/dues/requests` — open ones, then the viewer's recent history. */
 const listRequests = async (group, member) => {
   assertMonthly(group);
-  const dues = await computeDues(group._id);
+  const dues = await computeDues(group);
   // Refresh first: history read alongside it could still show a request as
   // PENDING that the refresh has just resolved, and it would fall out of both lists.
   const live = await refreshRequests(group, dues, currentPeriodKey());
@@ -636,10 +645,10 @@ const listRequests = async (group, member) => {
 
   const liveIds = new Set(live.map((request) => String(request._id)));
   return {
-    open: live.map((request) => requestDTO(request, nameMap, group.currency, member._id)),
+    open: live.map((request) => requestDTO(request, nameMap, group.currency, member._id, group.monthlyFrom)),
     history: history
       .filter((request) => !liveIds.has(String(request._id)) && request.status !== DUE_REQUEST_STATUS.PENDING)
-      .map((request) => requestDTO(request, nameMap, group.currency, member._id)),
+      .map((request) => requestDTO(request, nameMap, group.currency, member._id, group.monthlyFrom)),
   };
 };
 
@@ -654,7 +663,7 @@ const acceptMerge = async ({ group, actor, request }) => {
     );
   }
 
-  const dues = await computeDuesFresh(group._id);
+  const dues = await computeDuesFresh(group);
   const plan = dues$.planMerge({
     dues,
     fromMemberId: String(request.fromMemberId),
