@@ -1,3 +1,4 @@
+require("../config/zod");
 const { z } = require("zod");
 const mongoose = require("mongoose");
 const { LIMITS } = require("../constants");

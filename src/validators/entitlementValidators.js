@@ -19,6 +19,9 @@ const grantablePlan = z.enum([PLANS.GROUP_PRO, PLANS.TRIP_PASS]);
  * Express 5 leaves `req.body` undefined when nothing was sent, which a bare
  * `z.object` rejects — so the sensible request would fail validation for having
  * omitted nothing in particular.
+ *
+ * `.prefault` rather than `.default`: in zod 4 a default is returned as-is
+ * without being parsed, so `{}` would skip the field defaults below.
  */
 const grantEntitlementSchema = z
   .object({
@@ -42,12 +45,12 @@ const grantEntitlementSchema = z
     /** Why. Read by a human months later, so it is worth asking for. */
     note: z.string().trim().max(500).optional().default(""),
   })
-  .default({});
+  .prefault({});
 
 const revokeEntitlementSchema = z
   .object({
     note: z.string().trim().max(500).optional().default(""),
   })
-  .default({});
+  .prefault({});
 
 module.exports = { grantEntitlementSchema, revokeEntitlementSchema };
