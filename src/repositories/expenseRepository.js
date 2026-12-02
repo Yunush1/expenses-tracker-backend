@@ -1,6 +1,8 @@
 const mongoose = require("mongoose");
 const Expense = require("../models/expense");
 const { decodeKeyCursor, keyCursorFilter } = require("../utils/cursor");
+const { localDateString, zonedTimeToUtc, addDays } = require("../utils/localTime");
+const config = require("../config/env");
 
 const create = (payload, session = null) =>
   Expense.create(session ? [payload] : payload, session ? { session } : undefined).then((res) =>
@@ -31,29 +33,40 @@ const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"
  * falls outside a range they picked to include it. Nobody reads a date filter as
  * having a time component, so neither does this.
  *
- * Day boundaries are UTC, which is the same simplification the rest of the app
- * makes (points use a UTC day key). For a user more than a few hours off UTC an
- * expense near midnight can land on the neighbouring day — visible only at the
- * very edge of a range, and the alternative is threading a timezone through
- * every list request.
+ * ## Days are cut in the configured zone, not UTC
+ *
+ * They used to be UTC, and that put the 1st of every month in the wrong month for
+ * Indian users. The web form stores a picked date as local midnight, so an
+ * expense dated 1 December in Mumbai is `2026-11-30T18:30Z` — before a UTC
+ * "1 December" starts. The month screen then showed nothing for December while
+ * the activity feed showed the expenses being added, and the month lock and dues
+ * (which already used the zone — see `pairDebtsByMonth`) disagreed with the
+ * spending totals beside them. One zone for all of them: `expensePeriod.timeZone`.
  *
  * One helper rather than three copies: the list, the category breakdown and the
  * balances facets all mean the same thing by a date, and a range that drifted
  * between them would put a row in one screen's month and not another's.
  */
-const dayRange = ({ from, to } = {}) => {
+const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The calendar day a filter bound names, in the zone: `2026-12-01`. */
+const dayOf = (value, timeZone) => {
+  const raw = String(value).trim();
+  // A bare date already *is* the day; parsing it would make it UTC midnight,
+  // which is the previous day anywhere west of Greenwich.
+  if (PLAIN_DAY.test(raw)) return raw;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : localDateString(date, timeZone);
+};
+
+const dayRange = ({ from, to } = {}, timeZone = config.expensePeriod.timeZone) => {
   const range = {};
 
-  if (from) {
-    const start = new Date(from);
-    start.setUTCHours(0, 0, 0, 0);
-    range.$gte = start;
-  }
-  if (to) {
-    const end = new Date(to);
-    end.setUTCHours(23, 59, 59, 999);
-    range.$lte = end;
-  }
+  const fromDay = from ? dayOf(from, timeZone) : null;
+  if (fromDay) range.$gte = zonedTimeToUtc(fromDay, 0, timeZone);
+
+  const toDay = to ? dayOf(to, timeZone) : null;
+  if (toDay) range.$lt = zonedTimeToUtc(addDays(toDay, 1), 0, timeZone);
 
   return Object.keys(range).length > 0 ? range : null;
 };
@@ -271,10 +284,10 @@ const aggregateTotals = (groupId, { from, to } = {}) => {
  * group with years of history sends back one row per (month, pair) instead of
  * every expense it ever had.
  *
- * Months are cut in the **configured zone**, not UTC — unlike `periods` below.
- * That matters here and not there: these figures are what people are asked to
- * pay, and the month edit lock that freezes them closes in that same zone. A
- * dinner at 23:30 on 30 September in Mumbai belongs to September's dues.
+ * Months are cut in the **configured zone**, not UTC — like `dayRange` and
+ * `periods`. These figures are what people are asked to pay, and the month edit
+ * lock that freezes them closes in that same zone. A dinner at 23:30 on
+ * 30 September in Mumbai belongs to September's dues.
  *
  * A payer's own share is excluded: it is money they spent on themselves, not a
  * debt to anybody.
@@ -322,9 +335,9 @@ const existsInGroup = (groupId) => Expense.exists({ groupId, isDeleted: false })
  * the period header needs "₹12,400 across 23 expenses" without fetching 23
  * expenses to add them up.
  *
- * Grouped in UTC, like every other day boundary in this app. An expense logged
- * near midnight on the 1st can land in the neighbouring month for someone far
- * from UTC — at the edge of a month, on a figure nobody settles on.
+ * Grouped in the configured zone, like `dayRange`. In UTC, every expense dated
+ * the 1st landed in the previous month for Indian users, because a picked date
+ * is stored as local midnight (18:30 UTC the day before).
  */
 const periods = (groupId) =>
   Expense.aggregate([
@@ -332,8 +345,10 @@ const periods = (groupId) =>
     {
       $group: {
         _id: {
-          year: { $year: { date: "$expenseDate", timezone: "UTC" } },
-          month: { $month: { date: "$expenseDate", timezone: "UTC" } },
+          // The same zone as `dayRange`, so a month's total here matches the
+          // month the list and the balances show for it.
+          year: { $year: { date: "$expenseDate", timezone: config.expensePeriod.timeZone } },
+          month: { $month: { date: "$expenseDate", timezone: config.expensePeriod.timeZone } },
         },
         totalMinor: { $sum: "$amountMinor" },
         count: { $sum: 1 },
@@ -467,6 +482,8 @@ const activatedGroupIds = async (groupIds = []) => {
 const deleteByGroup = (groupId, session = null) => Expense.deleteMany({ groupId }, { session });
 
 module.exports = {
+  dayRange,
+  dayRange,
   create,
   findById,
   findByClientRequestId,
