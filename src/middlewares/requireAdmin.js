@@ -57,6 +57,22 @@ const requireAdmin = (req, res, next) => {
     return next(new ForbiddenError("Not allowed"));
   }
 
+  /**
+   * The address must be one Firebase has verified. An email/password account can
+   * be registered for an address its creator does not own, and its token still
+   * carries that address — so an allowlisted email that is not already a
+   * Firebase account could be claimed by whoever signs up with it first. Google
+   * sign-in always reports `email_verified: true`. Sheet sharing applies the
+   * same rule (services/sheetAccessService.js).
+   */
+  const verified = req.firebaseClaims
+    ? req.firebaseClaims.email_verified === true
+    : req.user?.emailVerified === true;
+
+  if (!verified) {
+    return next(new ForbiddenError("Not allowed"));
+  }
+
   return next();
 };
 

@@ -132,6 +132,13 @@ const classify = (error) => {
 };
 
 const requireAuth = async (req, res, next) => {
+  /**
+   * Already verified earlier in this request — app.js checks the blog admin
+   * token before parsing a large body, and blogRoutes names requireAuth again.
+   * Verifying twice would also upsert the user twice for nothing.
+   */
+  if (req.user && req.firebaseClaims) return next();
+
   try {
     /**
      * Fail closed, and say why. With no Firebase credentials nothing can verify a

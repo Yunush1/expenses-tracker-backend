@@ -202,6 +202,25 @@ const codeLookupLimiter = lazy(() =>
  * allowance, so nobody ever meets this limit by using the feature normally — a
  * group that has scans left should be told about scans, not about rate limits.
  */
+/**
+ * Redeeming a device link code (POST /groups/:inviteCode/members/link).
+ *
+ * A successful redeem attaches the caller's device to someone else's name, so
+ * this is the one guess in the API that ends in an identity. The code is six
+ * characters from a 25-letter alphabet and lives ten minutes; `writeLimiter`
+ * alone is device-keyed, and a guesser rotates the device header for free.
+ * Keyed on the IP only, like the join-code lookup above, for the same reason.
+ * Twenty an hour is far beyond anyone typing a code off their other phone.
+ */
+const linkCodeLimiter = lazy(() =>
+  build(
+    "linkCode",
+    60 * 60 * 1000,
+    20,
+    "Too many device-code attempts. Wait a while, then generate a fresh code on your other device."
+  )
+);
+
 const scanLimiter = lazy(() =>
   build("scan", 15 * 60 * 1000, 15, "That's a lot of photos at once. Give it a minute.")
 );
@@ -242,6 +261,7 @@ module.exports = {
   createGroupLimiter,
   writeLimiter,
   codeLookupLimiter,
+  linkCodeLimiter,
   scanLimiter,
   shareLinkLimiter,
 };

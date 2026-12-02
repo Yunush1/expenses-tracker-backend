@@ -1,7 +1,7 @@
 const express = require("express");
 const memberController = require("../controllers/memberController");
 const validate = require("../middlewares/validate");
-const { writeLimiter } = require("../middlewares/rateLimiter");
+const { writeLimiter, linkCodeLimiter } = require("../middlewares/rateLimiter");
 const requireAuth = require("../middlewares/requireAuth");
 const optionalAuth = require("../middlewares/optionalAuth");
 const { requireMember, requireCreator, requireActiveGroup } = require("../middlewares/groupAccess");
@@ -55,6 +55,7 @@ router.post(
 // the member to it (docs/17-MEMBER-IDENTITY.md §6.2).
 router.post(
   "/link",
+  linkCodeLimiter,
   writeLimiter,
   requireActiveGroup,
   optionalAuth,
