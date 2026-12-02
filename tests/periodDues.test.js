@@ -244,6 +244,19 @@ test("cycle rules: legacy groups keep the lock, continuous ones close by date", 
   assert.equal(dues$.isClosed({ balanceCycle: "MONTHLY", closedAt: new Date() }, new Date(), options), false);
 });
 
+test("cycle rules: a continuous split can go back to the month lock, with its state cleared", () => {
+  const options = { graceDays: 3, timeZone: TZ };
+  assert.equal(dues$.canRestoreMonthLock({ balanceCycle: "CONTINUOUS" }), true);
+  assert.equal(dues$.canRestoreMonthLock({ balanceCycle: "MONTHLY" }), false, "would merge separate months");
+  assert.equal(dues$.canRestoreMonthLock({}), false, "already on the month lock");
+
+  // What groupService writes for it: balanceCycle null, dates and close cleared.
+  const restored = { balanceCycle: null, startDate: null, endDate: null, closedAt: null };
+  assert.equal(dues$.cycleOf(restored), "CONTINUOUS", "the balance stays one running balance");
+  assert.equal(dues$.usesMonthLock(restored), true, "past months are locked again");
+  assert.equal(dues$.isClosed(restored, new Date("2030-01-01"), options), false, "a stored null cycle never reads as closed");
+});
+
 test("property: any mix of expenses, payments, offsets and merges stays consistent", () => {
   // Deterministic PRNG so a failure reproduces.
   let seed = 42;

@@ -74,6 +74,16 @@ const isMonthly = (group) => cycleOf(group) === BALANCE_CYCLES.MONTHLY;
  */
 const usesMonthLock = (group) => !group?.balanceCycle || isMonthly(group);
 
+/**
+ * May this group go back to the pre-cycle behaviour — one running balance with
+ * the month edit lock — even though it has expenses?
+ *
+ * Any group stored as CONTINUOUS may: the balance doesn't change, only the lock
+ * on past months returns. It is the undo for a legacy group choosing Continuous.
+ * A monthly group may not: that would merge months people treated as separate.
+ */
+const canRestoreMonthLock = (group) => group?.balanceCycle === BALANCE_CYCLES.CONTINUOUS;
+
 /** A stored calendar date (UTC midnight) → `YYYY-MM-DD`. */
 const dayString = (date) => (date ? new Date(date).toISOString().slice(0, 10) : null);
 
@@ -329,6 +339,7 @@ module.exports = {
   cycleOf,
   isMonthly,
   usesMonthLock,
+  canRestoreMonthLock,
   dayString,
   isClosed,
   buildDues,
