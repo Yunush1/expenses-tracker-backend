@@ -36,6 +36,7 @@
 const { localParts } = require("./expensePeriod");
 const { localDateString } = require("./localTime");
 const { BALANCE_CYCLES } = require("../constants");
+const { minimizeTransactions } = require("./settlementOptimizer");
 
 const PERIOD_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -80,9 +81,14 @@ const usesMonthLock = (group) => !group?.balanceCycle || isMonthly(group);
  *
  * Any group stored as CONTINUOUS may: the balance doesn't change, only the lock
  * on past months returns. It is the undo for a legacy group choosing Continuous.
- * A monthly group may not: that would merge months people treated as separate.
+ * A monthly group may not, unless it turned monthly with history
+ * (`monthlyFrom`), which is the undo for that.
  */
-const canRestoreMonthLock = (group) => group?.balanceCycle === BALANCE_CYCLES.CONTINUOUS;
+const canRestoreMonthLock = (group) =>
+  group?.balanceCycle === BALANCE_CYCLES.CONTINUOUS ||
+  // A group that turned monthly *with history* can go back: its expenses were
+  // never split into months, so the running balance is still the true picture.
+  (group?.balanceCycle === BALANCE_CYCLES.MONTHLY && Boolean(group?.monthlyFrom));
 
 /** A stored calendar date (UTC midnight) → `YYYY-MM-DD`. */
 const dayString = (date) => (date ? new Date(date).toISOString().slice(0, 10) : null);
@@ -122,7 +128,7 @@ const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
  * @param {object[]} input.settlements  settlement rows as stored
  * @param {string}   input.timeZone     for settlements with no allocations
  */
-const buildDues = ({ debts = [], settlements = [], timeZone }) => {
+const buildDues = ({ debts = [], settlements = [], timeZone, openingBefore = null }) => {
   /** periodKey → (pairKey → signed amount; positive means the lower id owes the higher). */
   const periods = new Map();
 
@@ -174,12 +180,66 @@ const buildDues = ({ debts = [], settlements = [], timeZone }) => {
     }
   }
 
-  return dues.sort(
-    (a, b) =>
-      a.periodKey.localeCompare(b.periodKey) ||
-      a.fromMemberId.localeCompare(b.fromMemberId) ||
-      a.toMemberId.localeCompare(b.toMemberId)
-  );
+  const sorted = (rows) =>
+    rows.sort(
+      (a, b) =>
+        a.periodKey.localeCompare(b.periodKey) ||
+        a.fromMemberId.localeCompare(b.fromMemberId) ||
+        a.toMemberId.localeCompare(b.toMemberId)
+    );
+
+  if (!openingBefore) return sorted(dues);
+  return sorted(foldOpening(dues, openingBefore));
+};
+
+/** `2026-12` → `2026-11`. */
+const previousPeriodKey = (periodKey) => {
+  const [year, month] = periodKey.split("-").map(Number);
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, "0")}`;
+};
+
+/**
+ * A group that turned monthly after it already had history
+ * (`group.monthlyFrom`): everything before that month becomes **one opening
+ * due per person** instead of a line per pair per month.
+ *
+ * Splitting months that were never run as months would show people a dozen
+ * back-and-forth dues ("Abhijeet owes Debabrat ₹3,648 for October", "Debabrat
+ * owes Abhijeet ₹2,472 for September"…) for periods that were already half
+ * settled against one running balance. What they actually owe at the switch is
+ * that running balance, so that is what the opening carries: each member's net
+ * over the old months, turned into the fewest transfers that settle it.
+ *
+ * The opening sits in the month just before `openingBefore`, so every rule
+ * that reads "earlier months" — paying, requesting, carrying forward,
+ * offsetting — treats it as last month's due. Rows are marked `isOpening` so the
+ * screens can label it "Up to November" rather than "November". A payment later
+ * allocated to that month lands back in the fold and reduces it.
+ */
+const foldOpening = (dues, openingBefore) => {
+  const openingKey = previousPeriodKey(openingBefore);
+  const nets = new Map();
+  const kept = [];
+
+  for (const due of dues) {
+    if (due.periodKey >= openingBefore) {
+      kept.push(due);
+      continue;
+    }
+    nets.set(due.toMemberId, (nets.get(due.toMemberId) || 0) + due.amountMinor);
+    nets.set(due.fromMemberId, (nets.get(due.fromMemberId) || 0) - due.amountMinor);
+  }
+
+  const balances = [...nets.entries()].map(([memberId, netMinor]) => ({ memberId, netMinor }));
+  const opening = minimizeTransactions(balances).map((transfer) => ({
+    periodKey: openingKey,
+    fromMemberId: String(transfer.fromMemberId),
+    toMemberId: String(transfer.toMemberId),
+    amountMinor: transfer.amountMinor,
+    isOpening: true,
+  }));
+
+  return [...opening, ...kept];
 };
 
 /** Member → net for one month (positive: owed to them). Every month sums to zero. */
@@ -319,11 +379,11 @@ const byCounterparty = (dues, memberId, { before } = {}) => {
     if (due.fromMemberId === me) {
       const person = entry(due.toMemberId);
       person.iOweMinor += due.amountMinor;
-      person.iOwe.push({ periodKey: due.periodKey, amountMinor: due.amountMinor });
+      person.iOwe.push({ periodKey: due.periodKey, amountMinor: due.amountMinor, isOpening: Boolean(due.isOpening) });
     } else if (due.toMemberId === me) {
       const person = entry(due.fromMemberId);
       person.owedToMeMinor += due.amountMinor;
-      person.owedToMe.push({ periodKey: due.periodKey, amountMinor: due.amountMinor });
+      person.owedToMe.push({ periodKey: due.periodKey, amountMinor: due.amountMinor, isOpening: Boolean(due.isOpening) });
     }
   }
 
@@ -343,6 +403,7 @@ module.exports = {
   dayString,
   isClosed,
   buildDues,
+  previousPeriodKey,
   netsForPeriod,
   owedBetween,
   sumMinor,

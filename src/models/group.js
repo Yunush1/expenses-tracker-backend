@@ -133,6 +133,13 @@ const groupSchema = new mongoose.Schema(
      * and the group closes itself a grace period later.
      */
     startDate: { type: Date, default: null },
+    /**
+     * A monthly group that switched over after it already had expenses: the
+     * first month run as a month (`YYYY-MM`). Everything before it is folded into
+     * one opening due per person (utils/periodDues.js `foldOpening`). Null for a
+     * group that was monthly from its first expense.
+     */
+    monthlyFrom: { type: String, default: null },
     endDate: { type: Date, default: null },
     /**
      * Set when a continuous group is closed, by the creator or by passing its end

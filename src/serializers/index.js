@@ -48,6 +48,8 @@ const toGroupDTO = (group) => ({
    */
   balanceCycle: periodDues.cycleOf(group),
   isLegacyCycle: !group.balanceCycle,
+  /** Set when the group turned monthly with history: months before it are one opening due. */
+  monthlyFrom: group.monthlyFrom || null,
   startDate: periodDues.dayString(group.startDate),
   endDate: periodDues.dayString(group.endDate),
   closedAt: group.closedAt || null,
