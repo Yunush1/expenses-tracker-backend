@@ -73,6 +73,38 @@ const create = async ({ name, organizerName, upiId, contributionMinor, startMont
 
 const get = async (code) => serialize(await load(code));
 
+const MAX_CLAIMS = 600;
+const sameKey = (month, memberId) => (p) => p.month === month && String(p.memberId) === String(memberId);
+
+/**
+ * Public: a member says "I've paid" for a month. Anyone with the link can do
+ * this for any row, the same as a collection; it only shows "says paid" until
+ * the organiser ticks it. Already ticked → nothing to do.
+ */
+const claim = async (code, { month, memberId }) => {
+  const doc = await load(code);
+  if (!doc.members.id(memberId)) throw new NotFoundError("That member isn't in this kitty", "MEMBER_NOT_FOUND");
+  const months = new Set(schedule(doc.toObject()).map((r) => r.month));
+  if (!months.has(month)) throw new BadRequestError("That month isn't part of this kitty");
+  const key = sameKey(month, memberId);
+  if (!doc.payments.some(key) && !doc.claims.some(key)) {
+    if (doc.claims.length >= MAX_CLAIMS) doc.claims.shift();
+    doc.claims.push({ month, memberId });
+    await doc.save();
+  }
+  return serialize(doc);
+};
+
+/** A bank reference can pay for one row only; matching one SMS twice would double-count it. */
+const assertRefUnused = (doc, upiRef, month, memberId) => {
+  if (!upiRef) return;
+  const other = doc.payments.find((p) => p.upiRef === upiRef && !sameKey(month, memberId)(p));
+  if (other) {
+    const who = doc.members.id(other.memberId)?.name || "someone else";
+    throw new BadRequestError(`That payment (UPI ref ${upiRef}) is already marked for ${who}`, "UPI_REF_USED");
+  }
+};
+
 /**
  * Owner edits. `payoutOrder` must be a permutation of the members; a member
  * added later joins the end of the order. Removing a member drops their
@@ -101,6 +133,7 @@ const update = async (code, { ownerToken, ...changes }) => {
     m.deleteOne();
     doc.payoutOrder = doc.payoutOrder.filter((o) => String(o) !== String(id));
     doc.payments = doc.payments.filter((p) => String(p.memberId) !== String(id));
+    doc.claims = doc.claims.filter((c) => String(c.memberId) !== String(id));
   }
 
   if (changes.payoutOrder) {
@@ -112,12 +145,15 @@ const update = async (code, { ownerToken, ...changes }) => {
     doc.payoutOrder = next.map((id) => new mongoose.Types.ObjectId(id));
   }
 
-  for (const { month, memberId, paid } of changes.payments || []) {
+  for (const { month, memberId, paid, upiRef = "" } of changes.payments || []) {
     if (!doc.members.id(memberId)) throw new NotFoundError("That member isn't in this kitty", "MEMBER_NOT_FOUND");
-    const key = (p) => p.month === month && String(p.memberId) === String(memberId);
+    const key = sameKey(month, memberId);
     const exists = doc.payments.some(key);
-    if (paid && !exists) doc.payments.push({ month, memberId });
+    if (paid) assertRefUnused(doc, upiRef, month, memberId);
+    if (paid && !exists) doc.payments.push({ month, memberId, upiRef });
     if (!paid && exists) doc.payments = doc.payments.filter((p) => !key(p));
+    // Ticked or unticked, the organiser has looked at it: the claim is settled.
+    doc.claims = doc.claims.filter((c) => !key(c));
   }
 
   doc.expireAt = expiryFor(doc.startMonth, doc.members.length);
@@ -131,4 +167,4 @@ const remove = async (code, { ownerToken }) => {
   return { deleted: true };
 };
 
-module.exports = { create, get, update, remove, serialize, MAX_MEMBERS };
+module.exports = { create, get, claim, update, remove, serialize, MAX_MEMBERS };

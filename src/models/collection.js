@@ -22,6 +22,8 @@ const personSchema = new mongoose.Schema(
     paidMinor: { type: Number, default: 0, min: 0 },
     claimedAt: { type: Date, default: null },
     confirmedAt: { type: Date, default: null },
+    /** UPI reference (UTR) from the bank SMS the organiser matched, if any. Never serialised. */
+    upiRef: { type: String, default: "" },
   },
   { timestamps: false }
 );

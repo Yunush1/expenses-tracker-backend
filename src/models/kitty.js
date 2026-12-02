@@ -22,6 +22,21 @@ const paymentSchema = new mongoose.Schema(
     month: { type: String, required: true },
     memberId: { type: mongoose.Schema.Types.ObjectId, required: true },
     paidAt: { type: Date, default: Date.now },
+    /** UPI reference (UTR) from the bank SMS the organiser matched, if any. Never serialised. */
+    upiRef: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
+/**
+ * A member saying "I've paid" for a month. Only the organiser turns it into a
+ * payment; a claim on its own moves no number on the sheet.
+ */
+const claimSchema = new mongoose.Schema(
+  {
+    month: { type: String, required: true },
+    memberId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    claimedAt: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -41,6 +56,7 @@ const kittySchema = new mongoose.Schema(
     /** Payout order as member ids; month i goes to payoutOrder[i]. */
     payoutOrder: { type: [mongoose.Schema.Types.ObjectId], default: [] },
     payments: { type: [paymentSchema], default: [] },
+    claims: { type: [claimSchema], default: [] },
     expireAt: { type: Date, default: () => new Date(Date.now() + 3 * 365 * 86400000) },
   },
   { timestamps: true }
