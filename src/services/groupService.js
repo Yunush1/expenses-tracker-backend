@@ -7,7 +7,7 @@ const balanceService = require("./balanceService");
 const entitlementService = require("./entitlementService");
 const cycleService = require("./cycleService");
 const expenseRepository = require("../repositories/expenseRepository");
-const { cycleOf } = require("../utils/periodDues");
+const { cycleOf, canRestoreMonthLock } = require("../utils/periodDues");
 const { localDateString } = require("../utils/localTime");
 const { generateInviteCode } = require("../utils/inviteCode");
 const { generateJoinCode, normalizeJoinCode, isValidJoinCode } = require("../utils/joinCode");
@@ -337,7 +337,34 @@ const getSummary = async (group, currentMember) => {
  * explicitly: its balance already is continuous, so only the month edit lock
  * changes, and that is the creator's call to make.
  */
-const applyCycleChanges = async (group, { balanceCycle, startDate, endDate }, update) => {
+const applyCycleChanges = async (group, { balanceCycle, startDate, endDate, restoreMonthLock }, update) => {
+  if (restoreMonthLock) {
+    if (balanceCycle !== undefined || startDate !== undefined || endDate !== undefined) {
+      throw new BadRequestError(
+        "Switching back to the month lock can't be combined with a cycle or date change.",
+        ERROR_CODES.VALIDATION_ERROR
+      );
+    }
+    if (!canRestoreMonthLock(group)) {
+      throw new BadRequestError(
+        "Only a continuous split can switch back to the month lock.",
+        ERROR_CODES.NOT_CONTINUOUS
+      );
+    }
+    /*
+     * Back to how groups ran before cycles: one running balance, past months
+     * locked. Safe with any history, for the same reason the move the other way
+     * is — the balance is the same continuous balance either way; only the edit
+     * lock comes back. Dates and any close go with it: they belong to Continuous.
+     */
+    update.balanceCycle = null;
+    update.startDate = null;
+    update.endDate = null;
+    update.closedAt = null;
+    update.closedByMemberId = null;
+    return;
+  }
+
   const currentCycle = cycleOf(group);
   const nextCycle = balanceCycle || currentCycle;
 
@@ -390,13 +417,15 @@ const updateGroup = async ({
   balanceCycle,
   startDate,
   endDate,
+  restoreMonthLock,
 }) => {
   const update = {};
   if (name !== undefined) update.name = name;
   if (description !== undefined) update.description = description;
 
-  await applyCycleChanges(group, { balanceCycle, startDate, endDate }, update);
+  await applyCycleChanges(group, { balanceCycle, startDate, endDate, restoreMonthLock }, update);
   const cycleChanged = update.balanceCycle !== undefined;
+  const monthLockRestored = cycleChanged && update.balanceCycle === null;
 
   /**
    * Turning approval on or off.
@@ -449,7 +478,9 @@ const updateGroup = async ({
         : `${actor.name} opened the group — anyone with the link can join`
       : joinCodeChange
         ? `${actor.name} ${joinCodeChange} the group's join code`
-        : cycleChanged
+        : monthLockRestored
+          ? `${actor.name} switched this split back to one running balance with past months locked`
+          : cycleChanged
           ? `${actor.name} made this a ${update.balanceCycle === BALANCE_CYCLES.MONTHLY ? "monthly" : "continuous"} split`
           : `${actor.name} updated the group details`,
     // Never the code itself — the activity feed is readable by every member and a
@@ -459,6 +490,7 @@ const updateGroup = async ({
       joinCodeChange,
       privacyChange,
       balanceCycle: cycleChanged ? update.balanceCycle : undefined,
+      monthLockRestored: monthLockRestored || undefined,
     },
   });
 

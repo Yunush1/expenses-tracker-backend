@@ -81,6 +81,12 @@ const updateGroupSchema = z
     balanceCycle: balanceCycle.optional(),
     startDate: nullableDay,
     endDate: nullableDay,
+    /**
+     * A continuous split going back to one running balance with past months
+     * locked — how groups ran before cycles. Allowed with expenses; see
+     * groupService.applyCycleChanges.
+     */
+    restoreMonthLock: z.literal(true).optional(),
   })
   .refine(
     (data) =>
@@ -90,7 +96,8 @@ const updateGroupSchema = z
       data.isPrivate !== undefined ||
       data.balanceCycle !== undefined ||
       data.startDate !== undefined ||
-      data.endDate !== undefined,
+      data.endDate !== undefined ||
+      data.restoreMonthLock !== undefined,
     { message: "Provide a name, description, join code, privacy setting, cycle or dates to update" }
   )
   .refine(endNotBeforeStart, { message: "The end date is before the start date", path: ["endDate"] });
