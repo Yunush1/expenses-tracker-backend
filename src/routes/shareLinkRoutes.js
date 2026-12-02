@@ -25,9 +25,11 @@ router.post("/", shareLinkLimiter, validate(createShareLink), shareLinkControlle
  * `PATCH /api/share-links/:code` — the same link, new numbers.
  *
  * Behind the limiter like the create, because it is the same act: a person
- * pressing Share on a calculation they have changed. Authorised by the owner key
- * in the body and by nothing else — there is no account here to check it against,
- * which is the trade the whole feature is built on (models/shareLink.js).
+ * pressing Share on a calculation they have changed. Authorised by the code alone:
+ * anyone holding the link may edit what it shows (services/shareLinkService.js
+ * `update`), and `revision` only stops two edits overwriting each other. There
+ * is no owner key and no account to check against, which is the trade the whole
+ * feature is built on (models/shareLink.js).
  *
  * The params are validated before the body so a malformed code is "not a share
  * link" rather than a complaint about a key nobody was going to check.

@@ -61,7 +61,7 @@ const runGate = (middleware, req) => {
 
 test("the admin gate fails closed when nothing is configured", () => {
   const gate = loadRequireAdmin("");
-  const result = runGate(gate, { user: { email: "yunushkh9@gmail.com" } });
+  const result = runGate(gate, { user: { email: "yunushkh9@gmail.com", emailVerified: true } });
 
   assert.equal(result.allowed, false, "an empty allowlist must forbid everyone");
   assert.equal(result.status, 403);
@@ -69,14 +69,31 @@ test("the admin gate fails closed when nothing is configured", () => {
 
 test("the admin gate admits a configured operator", () => {
   const gate = loadRequireAdmin("yunushkh9@gmail.com");
-  assert.equal(runGate(gate, { user: { email: "yunushkh9@gmail.com" } }).allowed, true);
+  assert.equal(runGate(gate, { user: { email: "yunushkh9@gmail.com", emailVerified: true } }).allowed, true);
+});
+
+test("the admin gate refuses an allowlisted address that is not verified", () => {
+  const gate = loadRequireAdmin("yunushkh9@gmail.com");
+
+  const unverifiedClaims = runGate(gate, {
+    user: { email: "yunushkh9@gmail.com", emailVerified: true },
+    firebaseClaims: { email: "yunushkh9@gmail.com", email_verified: false },
+  });
+  assert.equal(unverifiedClaims.allowed, false, "the token's own verification flag decides");
+  assert.equal(unverifiedClaims.status, 403);
+
+  assert.equal(runGate(gate, { user: { email: "yunushkh9@gmail.com" } }).allowed, false);
+  assert.equal(
+    runGate(gate, { firebaseClaims: { email: "yunushkh9@gmail.com", email_verified: true } }).allowed,
+    true
+  );
 });
 
 test("the admin gate refuses everyone else", () => {
   const gate = loadRequireAdmin("yunushkh9@gmail.com");
 
   for (const email of ["someone@else.com", "", undefined]) {
-    const result = runGate(gate, { user: { email } });
+    const result = runGate(gate, { user: { email, emailVerified: true } });
     assert.equal(result.allowed, false, `"${email}" must be refused`);
     assert.equal(result.status, 403);
   }
@@ -88,10 +105,13 @@ test("the admin gate refuses everyone else", () => {
 test("the admin gate is case and whitespace insensitive", () => {
   const gate = loadRequireAdmin(" YunusHKH9@Gmail.com , other@x.com ");
 
-  assert.equal(runGate(gate, { user: { email: "yunushkh9@gmail.com" } }).allowed, true);
-  assert.equal(runGate(gate, { user: { email: "OTHER@X.COM" } }).allowed, true);
+  assert.equal(runGate(gate, { user: { email: "yunushkh9@gmail.com", emailVerified: true } }).allowed, true);
+  assert.equal(runGate(gate, { user: { email: "OTHER@X.COM", emailVerified: true } }).allowed, true);
   // The verified claim is accepted when the stored row has no email yet.
-  assert.equal(runGate(gate, { firebaseClaims: { email: "yunushkh9@gmail.com" } }).allowed, true);
+  assert.equal(
+    runGate(gate, { firebaseClaims: { email: "yunushkh9@gmail.com", email_verified: true } }).allowed,
+    true
+  );
 });
 
 test("no configured rates reports no cost, not a free one", () => {

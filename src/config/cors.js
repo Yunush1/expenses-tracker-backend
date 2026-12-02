@@ -6,7 +6,6 @@ const fallbackOrigins = [
   "http://localhost:5173",
   "http://localhost:5174",
   "http://localhost:3000",
-  "https://fjtkzh1z-5174.inc1.devtunnels.ms"
 ];
 
 const allowedOrigins = config.clientUrls.length > 0 ? config.clientUrls : fallbackOrigins;

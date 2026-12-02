@@ -7,6 +7,8 @@ const corsMiddleware = require("./config/cors");
 const deviceContext = require("./middlewares/deviceContext");
 const errorMiddleware = require("./middlewares/error.middleware");
 const { globalLimiter, networkLimiter } = require("./middlewares/rateLimiter");
+const requireAuth = require("./middlewares/requireAuth");
+const requireAdmin = require("./middlewares/requireAdmin");
 const { ERROR_CODES } = require("./constants");
 const receiptStorage = require("./utils/receiptStorage");
 const blogStorage = require("./utils/blogStorage");
@@ -216,6 +218,27 @@ if (config.blog.imagesEnabled) {
 }
 
 /**
+ * `deviceContext` first, and the order is load-bearing.
+ *
+ * It sets `req.deviceId` from the `X-Device-Id` header, and `globalLimiter` keys
+ * on that so a household behind one IP is not one bucket
+ * (middlewares/rateLimiter.js). Mounted the other way round — as it was — the
+ * limiter sees no device id, falls back to the IP for everybody, and the fix
+ * silently does nothing.
+ *
+ * `networkLimiter` is the IP-keyed ceiling above it: the device header is
+ * supplied by the client, so something has to bound a caller that rotates it.
+ *
+ * All three run **before** any body parser. None of them reads the body, and
+ * mounted after the parsers — as they were — a request over its limit still had
+ * its body buffered and parsed (up to 10 MB on the larger routes) before it was
+ * refused, so the limiters bounded nothing about memory or CPU.
+ */
+app.use(deviceContext);
+app.use(networkLimiter);
+app.use(globalLimiter);
+
+/**
  * Sheets get a larger body than everything else, and get it **first**.
  *
  * Pasting a block out of Excel is the whole point of the grid, and a few hundred
@@ -232,7 +255,14 @@ if (config.blog.imagesEnabled) {
  * `SHEET_MAX_BULK_ROWS` is the matching bound in the validator; the two are set
  * together, and 500 rows of ordinary data sits comfortably inside 1mb.
  */
-app.use("/api/sheets", express.json({ limit: "1mb" }));
+/**
+ * Only for a request that carries a token. Every sheet write is behind
+ * `requireAuth`, so a caller with no `Authorization` header has nothing to send a
+ * large body to — it falls through to the 64kb parser below and gets a 413 there
+ * instead of having a megabyte buffered on its behalf.
+ */
+const sheetsJson = express.json({ limit: "1mb" });
+app.use("/api/sheets", (req, res, next) => (req.get("Authorization") ? sheetsJson(req, res, next) : next()));
 
 /**
  * The blog editor sends more than 64kb, in two very different sizes.
@@ -256,8 +286,14 @@ app.use("/api/sheets", express.json({ limit: "1mb" }));
  * the global limit, so nothing anonymous gains a larger buffer to be flooded
  * with.
  */
-app.use("/api/blog/admin/images", express.json({ limit: "10mb" }));
-app.use("/api/blog/admin", express.json({ limit: "10mb" }));
+/**
+ * The check runs **here, before the parser** — not only in blogRoutes. The
+ * parser used to be mounted bare, so anyone could make the server buffer and
+ * parse 10 MB of JSON and only then be told they were not signed in. Verifying
+ * the token reads headers alone, so it costs nothing to do first; blogRoutes
+ * still applies the same pair (requireAuth is idempotent within a request).
+ */
+app.use("/api/blog/admin", requireAuth, requireAdmin, express.json({ limit: "10mb" }));
 
 /**
  * The one route that carries a photograph, and nothing else does.
@@ -277,30 +313,28 @@ app.use("/api/blog/admin", express.json({ limit: "10mb" }));
  * Express matches this before the global parser below, and whichever runs first
  * consumes the stream — so the order of these two lines is the whole mechanism.
  */
-app.use(/^\/api\/groups\/[^/]+\/expenses\/scan-receipt$/, express.json({ limit: "6mb" }));
+/**
+ * Only for a request with a device id. A scan needs `requireMember`, which needs
+ * a device, so a caller without one cannot succeed and gets the 64kb parser —
+ * rather than six megabytes buffered before the membership check refuses it.
+ */
+const scanJson = express.json({ limit: "6mb" });
+app.use(/^\/api\/groups\/[^/]+\/expenses\/scan-receipt$/, (req, res, next) =>
+  req.deviceId ? scanJson(req, res, next) : next()
+);
 
 app.use(express.json({ limit: "64kb" }));
-app.use(express.urlencoded({ extended: true }));
+/**
+ * `extended: false`: no client sends forms, and the `qs` parser that `true`
+ * selects turns `a[$ne]=1` into a nested object — the shape a NoSQL operator
+ * injection needs. Flat key/value pairs are all this ever has to carry.
+ */
+app.use(express.urlencoded({ extended: false, limit: "64kb" }));
 
 if (!config.isProduction) {
   app.use(morgan("dev"));
 }
 
-/**
- * `deviceContext` first, and the order is load-bearing.
- *
- * It sets `req.deviceId` from the `X-Device-Id` header, and `globalLimiter` keys
- * on that so a household behind one IP is not one bucket
- * (middlewares/rateLimiter.js). Mounted the other way round — as it was — the
- * limiter sees no device id, falls back to the IP for everybody, and the fix
- * silently does nothing.
- *
- * `networkLimiter` is the IP-keyed ceiling above it: the device header is
- * supplied by the client, so something has to bound a caller that rotates it.
- */
-app.use(deviceContext);
-app.use(networkLimiter);
-app.use(globalLimiter);
 
 /* ------------------------------ Health check ----------------------------- */
 
