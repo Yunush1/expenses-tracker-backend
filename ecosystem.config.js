@@ -16,7 +16,7 @@
 module.exports = {
   apps: [
     {
-      name: "splitly-api",
+      name: "backend",
       script: "server.js",
 
       /**
