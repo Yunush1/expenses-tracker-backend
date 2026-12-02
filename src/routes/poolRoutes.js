@@ -38,6 +38,8 @@ kitties.post("/", shareLinkLimiter, validate(v.createKitty), asyncHandler(async 
   created(res, await kittyService.create(req.body), "Kitty created")));
 kitties.get("/:code", validate(v.codeParams, "params"), asyncHandler(async (req, res) =>
   ok(res, await kittyService.get(req.params.code))));
+kitties.post("/:code/claim", writeLimiter, validate(v.codeParams, "params"), validate(v.claimKitty),
+  asyncHandler(async (req, res) => ok(res, await kittyService.claim(req.params.code, req.body), "Marked as paid")));
 kitties.patch("/:code", writeLimiter, validate(v.codeParams, "params"), validate(v.updateKitty),
   asyncHandler(async (req, res) => ok(res, await kittyService.update(req.params.code, req.body), "Updated")));
 kitties.post("/:code/delete", writeLimiter, validate(v.codeParams, "params"), validate(v.ownerOnly),

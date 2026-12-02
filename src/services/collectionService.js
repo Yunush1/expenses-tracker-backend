@@ -142,13 +142,20 @@ const update = async (code, { ownerToken, ...changes }) => {
     const p = doc.people.id(id);
     if (p) p.deleteOne();
   }
-  for (const { personId, status, paidMinor } of changes.setStatus || []) {
+  for (const { personId, status, paidMinor, upiRef } of changes.setStatus || []) {
     const p = person(doc, personId);
+    if (upiRef) {
+      // One bank SMS pays for one person; matching it twice would double-count it.
+      const other = doc.people.find((o) => o.upiRef === upiRef && String(o._id) !== String(p._id));
+      if (other) throw new BadRequestError(`That payment (UPI ref ${upiRef}) is already marked for ${other.name}`, "UPI_REF_USED");
+      p.upiRef = upiRef;
+    }
     p.status = status;
     if (status === STATUS.PENDING) {
       p.claimedAt = null;
       p.confirmedAt = null;
       p.paidMinor = 0;
+      p.upiRef = "";
     }
     if (status === STATUS.CONFIRMED) p.confirmedAt = new Date();
     if (paidMinor !== undefined) p.paidMinor = paidMinor;

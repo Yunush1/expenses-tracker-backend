@@ -135,3 +135,67 @@ test("collection and kitty links are redacted in stats", () => {
   assert.equal(normalizePath("/c/AbC123xyz0"), "/c/:code");
   assert.equal(normalizePath("/k/AbC123xyz0"), "/k/:code");
 });
+
+const Kitty = require("../src/models/kitty");
+const kittyService = require("../src/services/kittyService");
+
+const mockFind = (t, Model, doc) => {
+  doc.save = async () => doc;
+  const query = { select: () => query, then: (resolve) => resolve(doc) };
+  t.mock.method(Model, "findOne", () => query);
+};
+
+test("kitty: a member's claim shows as 'says paid' until the organiser ticks it", async (t) => {
+  const token = newOwnerToken();
+  const doc = new Kitty({
+    name: "BC",
+    organizerName: "Ria",
+    ownerTokenHash: hashOwnerToken(token),
+    contributionMinor: 100000,
+    startMonth: "2026-12",
+    members: [{ name: "A" }, { name: "B" }],
+  });
+  doc.payoutOrder = doc.members.map((m) => m._id);
+  mockFind(t, Kitty, doc);
+  const [a, b] = doc.members.map((m) => String(m._id));
+
+  let out = await kittyService.claim(doc.code, { month: "2026-12", memberId: a });
+  assert.deepEqual(out.schedule[0].claimedBy, [a]);
+  out = await kittyService.claim(doc.code, { month: "2026-12", memberId: a });
+  assert.equal(doc.claims.length, 1, "claiming twice keeps one claim");
+  await assert.rejects(kittyService.claim(doc.code, { month: "2030-01", memberId: a }), /month/);
+
+  out = await kittyService.update(doc.code, { ownerToken: token, payments: [{ month: "2026-12", memberId: a, paid: true, upiRef: "634512345678" }] });
+  assert.deepEqual(out.schedule[0].paidBy, [a]);
+  assert.deepEqual(out.schedule[0].claimedBy, []);
+  assert.equal(out.payments, undefined, "payments (and their UPI refs) are not serialised");
+
+  await assert.rejects(
+    kittyService.update(doc.code, { ownerToken: token, payments: [{ month: "2027-01", memberId: b, paid: true, upiRef: "634512345678" }] }),
+    /already marked for A/
+  );
+});
+
+test("collection: one UPI reference confirms one person only", async (t) => {
+  const token = newOwnerToken();
+  const doc = new Collection({ title: "Gift", organizerName: "Ria", ownerTokenHash: hashOwnerToken(token), people: [{ name: "A" }, { name: "B" }] });
+  mockFind(t, Collection, doc);
+  const [a, b] = doc.people.map((p) => String(p._id));
+  const out = await collectionService.update(doc.code, { ownerToken: token, setStatus: [{ personId: a, status: "CONFIRMED", upiRef: "634512345678" }] });
+  assert.equal(out.people[0].status, "CONFIRMED");
+  assert.equal(out.people[0].upiRef, undefined);
+  await assert.rejects(
+    collectionService.update(doc.code, { ownerToken: token, setStatus: [{ personId: b, status: "CONFIRMED", upiRef: "634512345678" }] }),
+    /already marked for A/
+  );
+});
+
+test("kitty validators: claim and SMS reference", () => {
+  const id = "a".repeat(24);
+  assert.ok(v.claimKitty.safeParse({ month: "2026-12", memberId: id }).success);
+  assert.ok(!v.claimKitty.safeParse({ month: "Dec", memberId: id }).success);
+  const base = { ownerToken: newOwnerToken(), payments: [{ month: "2026-12", memberId: id, paid: true }] };
+  assert.ok(v.updateKitty.safeParse(base).success);
+  assert.ok(v.updateKitty.safeParse({ ...base, payments: [{ ...base.payments[0], upiRef: "634512345678" }] }).success);
+  assert.ok(!v.updateKitty.safeParse({ ...base, payments: [{ ...base.payments[0], upiRef: "12 34" }] }).success);
+});

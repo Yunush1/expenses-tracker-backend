@@ -16,20 +16,26 @@ const addMonths = (month, n) => {
  * One row per month of the cycle: whose turn it is and who has paid.
  * The cycle is as long as the payout order — everyone receives exactly once.
  */
-const schedule = ({ startMonth, members = [], payoutOrder = [], payments = [] }) => {
+const schedule = ({ startMonth, members = [], payoutOrder = [], payments = [], claims = [] }) => {
   const names = new Map(members.map((m) => [String(m._id), m.name]));
   const order = payoutOrder.map(String).filter((id) => names.has(id));
   const paid = new Set(payments.map((p) => `${p.month}:${String(p.memberId)}`));
+  const claimed = new Set(claims.map((c) => `${c.month}:${String(c.memberId)}`));
 
   return order.map((recipientId, i) => {
     const month = addMonths(startMonth, i);
     const paidBy = members.filter((m) => paid.has(`${month}:${String(m._id)}`)).map((m) => String(m._id));
+    const claimedBy = members
+      .filter((m) => claimed.has(`${month}:${String(m._id)}`) && !paid.has(`${month}:${String(m._id)}`))
+      .map((m) => String(m._id));
     return {
       month,
       recipientId,
       recipientName: names.get(recipientId),
       paidBy,
       paidCount: paidBy.length,
+      /** Said "I've paid", not yet ticked by the organiser. */
+      claimedBy,
       memberCount: members.length,
     };
   });

@@ -20,6 +20,8 @@ const upiId = z
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, "Unknown id");
 const ownerToken = z.string().min(20).max(64);
 const month = z.string().refine(isMonth, "Month must look like 2026-12");
+/** The 12-digit UPI reference (UTR / RRN) a bank SMS carries; loose, since banks differ. */
+const upiRef = z.string().trim().regex(/^[0-9A-Za-z]{6,35}$/, "That UPI reference doesn't look right");
 
 const codeParams = z.object({ code: z.string().regex(SHARE_CODE_PATTERN, "Unknown link") });
 const personParams = codeParams.extend({ personId: objectId });
@@ -56,6 +58,7 @@ const updateCollection = z.object({
         personId: objectId,
         status: z.enum(["PENDING", "CLAIMED", "CONFIRMED"]),
         paidMinor: money.optional(),
+        upiRef: upiRef.optional(),
       })
     )
     .max(100)
@@ -81,8 +84,13 @@ const updateKitty = z.object({
   addMembers: z.array(z.string().max(60)).max(50).optional(),
   removeMembers: z.array(objectId).max(50).optional(),
   payoutOrder: z.array(objectId).max(50).optional(),
-  payments: z.array(z.object({ month, memberId: objectId, paid: z.boolean() })).max(200).optional(),
+  payments: z
+    .array(z.object({ month, memberId: objectId, paid: z.boolean(), upiRef: upiRef.optional() }))
+    .max(200)
+    .optional(),
 });
+
+const claimKitty = z.object({ month, memberId: objectId });
 
 const ownerOnly = z.object({ ownerToken });
 
@@ -95,5 +103,6 @@ module.exports = {
   updateCollection,
   createKitty,
   updateKitty,
+  claimKitty,
   ownerOnly,
 };
