@@ -1,3 +1,4 @@
+require("../config/zod");
 const { ValidationError } = require("../errors");
 
 /**

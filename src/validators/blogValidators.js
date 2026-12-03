@@ -133,7 +133,19 @@ const createPostSchema = z.object(postFields);
  * a field added above cannot be forgotten here — the drift that shows up as "the
  * editor saves it and the API silently drops it".
  */
-const updatePostSchema = z.object(postFields).partial().refine(
+/**
+ * The defaults come off first. Zod 4 applies a `.default()` even under
+ * `.partial()`, so a PATCH that only changed the title would have reset every
+ * field it did not mention (excerpt, tags, FAQs, cover...) to empty.
+ */
+const updateFields = Object.fromEntries(
+  Object.entries(postFields).map(([key, field]) => [
+    key,
+    field instanceof z.ZodDefault ? field.removeDefault() : field,
+  ])
+);
+
+const updatePostSchema = z.object(updateFields).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "Nothing to update" }
 );

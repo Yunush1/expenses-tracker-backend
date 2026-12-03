@@ -9,14 +9,19 @@ const { isMonth } = require("../utils/kittySchedule");
  */
 const name = z.string().trim().min(1, "Name is required").max(60);
 const money = z.number().int().min(0).max(100_000_000_00);
-const upiId = z
+const upiIdValue = z
   .string()
   .trim()
   .max(100)
-  .optional()
-  .default("")
   .transform((v) => (v ? normalizeUpiId(v) : ""))
   .refine((v) => !v || isValidUpiId(v), "That UPI ID doesn't look right (like name@okbank)");
+/**
+ * Creation defaults a missing UPI id to "". The update schemas use
+ * `upiIdValue.optional()` instead, with no default anywhere inside it: zod 4
+ * applies a default nested under `.optional()` even when the key is absent, so
+ * an edit that did not mention the UPI id would have blanked it.
+ */
+const upiId = upiIdValue.default("");
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, "Unknown id");
 const ownerToken = z.string().min(20).max(64);
 const month = z.string().refine(isMonth, "Month must look like 2026-12");
@@ -45,7 +50,7 @@ const updateCollection = z.object({
   title: z.string().trim().min(1).max(80).optional(),
   note: z.string().trim().max(300).optional(),
   organizerName: name.optional(),
-  upiId: upiId.optional(),
+  upiId: upiIdValue.optional(),
   amountMinor: money.optional(),
   dueDate: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
   allowJoin: z.boolean().optional(),
@@ -78,7 +83,7 @@ const updateKitty = z.object({
   ownerToken,
   name: z.string().trim().min(1).max(80).optional(),
   organizerName: name.optional(),
-  upiId: upiId.optional(),
+  upiId: upiIdValue.optional(),
   contributionMinor: money.refine((v) => v > 0).optional(),
   startMonth: month.optional(),
   addMembers: z.array(z.string().max(60)).max(50).optional(),
