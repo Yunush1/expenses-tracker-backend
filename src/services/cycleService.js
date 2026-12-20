@@ -88,7 +88,13 @@ const computeDuesFresh = async (group) => {
     expenseRepository.pairDebtsByMonth(group._id, timeZone),
     settlementRepository.listAllByGroup(group._id),
   ]);
-  return dues$.buildDues({ debts, settlements, timeZone, openingBefore: group.monthlyFrom || null });
+  return dues$.buildDues({
+    debts,
+    settlements,
+    timeZone,
+    openingBefore: group.monthlyFrom || null,
+    netFrom: dues$.isMonthly(group) ? dues$.MONTHLY_NETTING_FROM : null,
+  });
 };
 
 /**
@@ -101,7 +107,7 @@ const computeDuesFresh = async (group) => {
  * milliseconds stale is how a payment gets allocated to a month somebody else
  * just paid off.
  */
-const computeDues = (group) => cacheService.rememberGroup(group._id, "dues", () => computeDuesFresh(group));
+const computeDues = (group) => cacheService.rememberGroup(group._id, "dues-v2", () => computeDuesFresh(group));
 
 const loadCounterparty = async (group, actor, memberId) => {
   if (String(memberId) === String(actor._id)) {
@@ -142,13 +148,8 @@ const allocationsFor = async ({ group, fromMemberId, toMemberId, amountMinor, pe
 };
 
 /**
- * Settle-up suggestions for a monthly group: every pair's open dues, summed
- * across months, per direction.
- *
- * Not the all-time optimiser. That one may tell A1 to pay A3 for a debt that is,
- * month by month, A1's to A4 — and the payment would then be allocated to a pair
- * that owes nothing. Here a suggestion is always a real pair, and paying it
- * clears exactly the months listed beside it.
+ * Group open dues by payer and payee for display. Eligible months have already
+ * been simplified separately; grouping does not offset across months.
  */
 const suggestionsFor = async (group) => {
   const dues = await computeDues(group);

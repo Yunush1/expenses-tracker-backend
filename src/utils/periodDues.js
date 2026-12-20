@@ -17,14 +17,11 @@
  * twice, no PAID flag to drift from the rows beneath it, and a late expense added
  * during the grace window simply changes last month's dues, which is true.
  *
- * ## Pairwise, never optimised
+ * ## Net within a month, never across months
  *
- * The all-time settle-up minimises the number of transfers across the whole
- * group, which can route a debt through somebody who never shared an expense with
- * either party. That is fine for a running balance and wrong for a *due*: a due is
- * something one named person asks another named person for, and a merge is an
- * agreement between those two. So within each month every pair is netted, and
- * pairs are never chained.
+ * Older pairwise dues retain their original counterparties. From the
+ * rollout period onward we simplify each month independently, after applying
+ * recorded payments; expenses, payment history and member balances are unchanged.
  *
  * ## Invariants, asserted in tests/periodDues.test.js
  *
@@ -37,6 +34,10 @@ const { localParts } = require("./expensePeriod");
 const { localDateString } = require("./localTime");
 const { BALANCE_CYCLES } = require("../constants");
 const { minimizeTransactions } = require("./settlementOptimizer");
+
+// Fixed ledger cutover, not a rolling "current month": once a month is
+// simplified, its debts must not reappear in their old form at rollover.
+const MONTHLY_NETTING_FROM = "2026-12";
 
 const PERIOD_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -128,7 +129,7 @@ const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
  * @param {object[]} input.settlements  settlement rows as stored
  * @param {string}   input.timeZone     for settlements with no allocations
  */
-const buildDues = ({ debts = [], settlements = [], timeZone, openingBefore = null }) => {
+const buildDues = ({ debts = [], settlements = [], timeZone, openingBefore = null, netFrom = null }) => {
   /** periodKey → (pairKey → signed amount; positive means the lower id owes the higher). */
   const periods = new Map();
 
@@ -188,8 +189,23 @@ const buildDues = ({ debts = [], settlements = [], timeZone, openingBefore = nul
         a.toMemberId.localeCompare(b.toMemberId)
     );
 
-  if (!openingBefore) return sorted(dues);
-  return sorted(foldOpening(dues, openingBefore));
+  const rows = openingBefore ? foldOpening(dues, openingBefore) : dues;
+  if (!netFrom) return sorted(rows);
+  const kept = [];
+  const byMonth = new Map();
+  for (const row of rows) {
+    if (row.isOpening || row.periodKey < netFrom) {
+      kept.push(row);
+      continue;
+    }
+    if (!byMonth.has(row.periodKey)) byMonth.set(row.periodKey, []);
+    byMonth.get(row.periodKey).push(row);
+  }
+  for (const [periodKey, month] of byMonth) {
+    const balances = [...netsForPeriod(month, periodKey)].map(([memberId, netMinor]) => ({ memberId, netMinor }));
+    for (const transfer of minimizeTransactions(balances)) kept.push({ periodKey, ...transfer });
+  }
+  return sorted(kept);
 };
 
 /** `2026-12` → `2026-11`. */
@@ -335,7 +351,7 @@ const planMerge = ({ dues, fromMemberId, toMemberId, amountMinor, currentPeriodK
 /**
  * Plan an OFFSET: cancel what `a` owes `b` against what `b` owes `a`.
  *
- * Within one month a pair is already netted, so opposite debts only ever exist in
+ * Within one month a pair cannot owe in both directions, so opposite debts only exist in
  * *different* months — "A3 owes A2 ₹1,000 for September, A2 owes A3 ₹100 for
  * October". The offset is min(the two totals), taken oldest first on each side.
  *
@@ -393,6 +409,7 @@ const byCounterparty = (dues, memberId, { before } = {}) => {
 };
 
 module.exports = {
+  MONTHLY_NETTING_FROM,
   isPeriodKey,
   periodKeyOf,
   periodBounds,

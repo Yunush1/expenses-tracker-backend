@@ -5,7 +5,7 @@ const balanceService = require("./balanceService");
 const memberService = require("./memberService");
 const activityService = require("./activityService");
 const cycleService = require("./cycleService");
-const { isMonthly } = require("../utils/periodDues");
+const { isMonthly, MONTHLY_NETTING_FROM } = require("../utils/periodDues");
 const { minimizeTransactions } = require("../utils/settlementOptimizer");
 const { toMinor, toMajor, formatMinor } = require("../utils/money");
 const { toSettlementDTO } = require("../serializers");
@@ -52,15 +52,8 @@ const getSuggestions = async (group, currentMember) => {
 };
 
 /**
- * Settle-up for a monthly group: each pair's open dues across every month, per
- * direction — never netted against each other and never routed through a third
- * person (docs/29-BALANCE-CYCLES.md §4). Same response shape as the all-time
- * version, plus the months each transfer covers, so the existing settle-up screen
- * keeps working and paying a suggestion clears exactly what it lists.
- *
- * `isSettled` means *no open dues at all*. The all-time figure would be wrong
- * here: A owing B for September while B owes A the same for October is zero
- * all-time and two real dues.
+ * Monthly settle-up takes the same per-month dues used by payment allocation.
+ * New periods net within the month, never against other months or older dues.
  */
 const monthlySuggestions = async (group, currentMember, { nameById, totals }) => {
   const pairs = await cycleService.suggestionsFor(group);
@@ -90,6 +83,7 @@ const monthlySuggestions = async (group, currentMember, { nameById, totals }) =>
     isSettled: transfers.length === 0,
     totals,
     balanceCycle: group.balanceCycle,
+    nettingFromPeriod: MONTHLY_NETTING_FROM,
     myTransfers: myId
       ? {
           toPay: transfers.filter((transfer) => transfer.fromMemberId === myId),
