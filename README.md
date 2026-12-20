@@ -53,6 +53,9 @@ also taken into account.
   pays for U3 and U1, ₹3,000 each. Everyone paid and was allocated ₹3,000.
   In a continuous group, this needs **zero transfers**.
 
-Monthly groups settle between the original parties rather than netting across
-the group. The same circular example, all within one month, has three open
-pairwise dues of ₹1,500 under that policy.
+Monthly groups simplify each month separately for December 2026 onward.
+An equal circular split then needs **zero transfers**. For U1 → U2 ₹4,000,
+U3 → U2 ₹500, and U3 → U1 ₹500, the plan is **U1 → U2 ₹3,500** and
+**U3 → U2 ₹1,000**. The net recipient is owed ₹4,500. Recording those real
+payments clears the month. Earlier periods retain their pairwise dues;
+nothing is netted across months, and payment history is not rewritten.
