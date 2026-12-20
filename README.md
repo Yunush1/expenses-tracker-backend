@@ -39,3 +39,20 @@ npm run dev
 The repository already contains substantial in-code documentation and architecture notes, but it did not have a project-level README. This file is intended as the starting point for onboarding and maintenance.
 
 For the higher-level system overview, see the root workspace docs in [../docs/architecture.md](../docs/architecture.md) and [../docs/development.md](../docs/development.md).
+
+## Settlement examples
+
+Equal spending does not necessarily mean everyone is settled. Settlement uses
+what each member paid **minus what they were allocated**, with recorded payments
+also taken into account.
+
+- **Unequal shares:** U1 pays ₹3,000 for U1 and U3; U2 pays ₹3,000 for U2 and
+  U3; U3 pays ₹3,000 for U1 and U3. The respective shares are ₹3,000, ₹1,500,
+  and ₹4,500. In a continuous group, the only transfer is **U3 → U2: ₹1,500**.
+- **Circular shares:** U1 pays for U1 and U2, U2 pays for U2 and U3, and U3
+  pays for U3 and U1, ₹3,000 each. Everyone paid and was allocated ₹3,000.
+  In a continuous group, this needs **zero transfers**.
+
+Monthly groups settle between the original parties rather than netting across
+the group. The same circular example, all within one month, has three open
+pairwise dues of ₹1,500 under that policy.
