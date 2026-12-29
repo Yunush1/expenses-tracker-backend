@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { GROUP_STATUS, BALANCE_CYCLES, LIMITS, DEFAULT_CURRENCY } = require("../constants");
+const { CREATION_SOURCES } = require("../utils/groupCreationSource");
 
 const groupSchema = new mongoose.Schema(
   {
@@ -56,6 +57,8 @@ const groupSchema = new mongoose.Schema(
       default: DEFAULT_CURRENCY,
       uppercase: true,
     },
+    /** Optional fixed entry point for aggregate creation cohorts. Not a credential or visitor ID. */
+    creationSource: { type: String, enum: [...CREATION_SOURCES, null], default: null },
     /** The device that created the group; grants creator-only privileges. */
     createdByDeviceId: {
       type: String,
