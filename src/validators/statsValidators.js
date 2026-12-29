@@ -1,4 +1,5 @@
 const { z } = require("zod");
+const { CREATION_SOURCES } = require("../utils/groupCreationSource");
 
 /**
  * One page view from the site's own beacon.
@@ -14,8 +15,11 @@ const visitBody = z.object({
   firstEver: z.boolean().optional().default(false),
 });
 
+/** No additional fields, even if an untrusted caller tries to attach a URL or ID. */
+const createOpenBody = z.object({ source: z.enum(CREATION_SOURCES) }).strict();
+
 const overviewQuery = z.object({
   days: z.coerce.number().int().min(1).max(365).optional().default(30),
 });
 
-module.exports = { visitBody, overviewQuery };
+module.exports = { visitBody, createOpenBody, overviewQuery };
