@@ -1,26 +1,8 @@
 name: CI/CD
 
-# Tests every push and pull request; releases master to the VPS over SSH.
-#
-# Repository -> Settings -> Secrets and variables -> Actions
-#
-#   Secrets    SSH_HOST     the box's hostname or IP
-#              SSH_USER     the deploy user (needs write on DEPLOY_PATH)
-#              SSH_KEY      that user's *private* key, whole file including
-#                           the BEGIN/END lines
-#              SSH_PASSPHRASE  the key's passphrase, if it has one
-#
-#   Variables  DEPLOY_PATH  checkout path on the server, default
-#                           /home/yunush/expenses-tracker-backend
-#              APP_PORT     port the API listens on, default 5000
-#              SSH_PORT     default 22
-#
-# Path and ports are variables rather than secrets on purpose: masking
-# them turns every line of a failed deploy log into *** and buys nothing, since
-# neither grants access without the key. The hostname stays a secret.
-#
-# The server holds its own .env.production. CI never writes it — MONGO_URI, the
-# Firebase key and the SMTP password do not belong in a workflow log.
+# Tests every push / PR. Production deploy is explicitly gated by the repo
+# variable BACKEND_AUTO_DEPLOY=true and the production environment secrets.
+# See docs/BACKEND-DEPLOY.md for the existing SSH credentials and host pin.
 
 on:
   push:
@@ -28,17 +10,18 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A newer push to the same branch makes the in-flight run obsolete — drop it
-# rather than paying for a result nobody will read. Deploy opts out of this
-# below: a half-applied release must never be cancelled mid-flight.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # Cancel superseded tests only. Workflow-level cancellation could kill a
+    # release despite the deploy job's non-cancelling concurrency setting.
+    concurrency:
+      group: backend-test-${{ github.ref }}
+      cancel-in-progress: true
 
     # Every one of these is read at *module load* by src/config/env.js, which
     # exits the process when MONGO_URI is absent. That reaches the unit tests
@@ -80,6 +63,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -91,6 +76,11 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Deployment scripts (syntax and isolated fixture)
+        run: |
+          bash -n scripts/connect-backend.sh scripts/deploy-backend.sh tests/deploy-backend.test.sh
+          bash tests/deploy-backend.test.sh
+
       # Boot is where the integration failures actually surface: a missing
       # require, a config key read at module load, a route table that throws on
       # registration. `npm test` never loads src/app.js, so without this a
@@ -98,185 +88,35 @@ jobs:
       - name: Smoke test — server boots and answers
         run: node scripts/ci-smoke.js
 
+
   deploy:
     name: Deploy to VPS
     needs: test
-    # Only a real push to the default branch ships. A pull_request run must not
-    # deploy — its code has not been reviewed into master yet — and neither
-    # should a manual dispatch on a side branch.
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    # A merge of this workflow itself is inert until the owner enables the new
+    # repository variable. A manual re-run on master is safe after configuration:
+    # the very same SHA is tested and the server rejects superseded revisions.
+    if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.BACKEND_AUTO_DEPLOY == 'true' }}
     runs-on: ubuntu-latest
-
-    # Two releases overlapping would interleave `git reset` and `pm2 reload` on
-    # the same directory. Queue them instead, and never cancel one part-way:
-    # the dangerous state is a checkout updated with the process not yet
-    # reloaded, which is exactly what cancelling produces.
+    timeout-minutes: 45
     concurrency:
-      group: deploy-production
+      group: backend-deploy-production
       cancel-in-progress: false
-
-    # Gives the deploy a place to hang required reviewers or a wait timer, and
-    # scopes the secrets below to production alone.
     environment:
       name: production
-
     steps:
-      # Without this the first sign of an unconfigured repository is
-      # "error: missing server host" from a vendored Go binary, which names
-      # neither the secret nor where to put it.
-      #
-      # It is a separate step because the `secrets` context is not available in
-      # an `if:` condition — GitHub exposes it to `with:` and `env:` only — so
-      # a job-level guard cannot check this. Mapping the secrets to env vars
-      # here is the one place their presence can be tested.
-      - name: Check deploy credentials are configured
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Release the tested master commit
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          missing=""
-          [ -n "$SSH_HOST" ] || missing="$missing SSH_HOST"
-          [ -n "$SSH_USER" ] || missing="$missing SSH_USER"
-          [ -n "$SSH_KEY" ]  || missing="$missing SSH_KEY"
-
-          if [ -n "$missing" ]; then
-            echo "::error::Deploy secrets not set:$missing — add them under Settings > Secrets and variables > Actions > Secrets, then re-run this job. Tests already passed; nothing was deployed."
-            exit 1
-          fi
-
-          # Present is not the same as usable. The SSH library reports a wrong
-          # SSH_KEY as "ssh.ParsePrivateKey: ssh: no key found", which sounds
-          # like a missing secret rather than a malformed one and sends people
-          # to re-add the secret they already added. These three checks name
-          # the actual mistake instead.
-          #
-          # Nothing here echoes key material: only its shape is examined.
-          case "$SSH_KEY" in
-            ssh-rsa*|ssh-ed25519*|ecdsa-sha2-*)
-              echo "::error::SSH_KEY holds a *public* key. It needs the private half — the contents of C:\Users\Admin\.ssh\id_ed25519, the file with no .pub extension."
-              exit 1
-              ;;
-          esac
-
-          case "$SSH_KEY" in
-            *"-----BEGIN "*"PRIVATE KEY-----"*) ;;
-            *)
-              echo "::error::SSH_KEY does not contain a '-----BEGIN ... PRIVATE KEY-----' header. Copy the whole file, header and footer lines included."
-              exit 1
-              ;;
-          esac
-
-          case "$SSH_KEY" in
-            *"-----END "*"PRIVATE KEY-----"*) ;;
-            *)
-              echo "::error::SSH_KEY is missing its '-----END ... PRIVATE KEY-----' footer — the paste was truncated. Copy the whole file."
-              exit 1
-              ;;
-          esac
-
-          # A valid ed25519 key is ~7 lines; RSA is ~28. One line means the
-          # newlines were eaten on the way into the secret box, which parses
-          # as nothing at all.
-          lines=$(printf '%s' "$SSH_KEY" | wc -l)
-          if [ "$lines" -lt 3 ]; then
-            echo "::error::SSH_KEY is $lines line(s) long — its line breaks were lost. Paste the file with its newlines intact."
-            exit 1
-          fi
-
-          echo "Deploy secrets present; SSH_KEY looks like a private key ($lines lines)."
-
-      - name: Release
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          # SSH_KEY is passphrase-protected; without this the action fails with
-          # "ssh.ParsePrivateKey: this private key is passphrase protected".
-          passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          port: ${{ vars.SSH_PORT || 22 }}
-          # npm ci twice (release, then a possible rollback) plus the health
-          # poll can outrun the 10m default on a small box.
-          command_timeout: 20m
-          # GITHUB_SHA is set on the runner, not on the VPS; this forwards it
-          # into the remote shell, where `git reset` below needs it.
-          envs: GITHUB_SHA
-          script: |
-            set -euo pipefail
-
-            # The one place the server path lives. Override with the DEPLOY_PATH
-            # repository variable rather than editing this line.
-            DEPLOY_PATH="${{ vars.DEPLOY_PATH || '/home/yunush/expenses-tracker-backend' }}"
-            APP_PORT="${{ vars.APP_PORT || 5000 }}"
-
-            if [ ! -d "$DEPLOY_PATH/.git" ]; then
-              echo "[deploy] $DEPLOY_PATH is not a git checkout on this server. Set the DEPLOY_PATH variable to where the backend is cloned."
-              exit 1
-            fi
-
-            # The release runs as whoever owns the checkout, not as the SSH user.
-            # Logging in as root against a checkout owned by another user would make
-            # git refuse it ("dubious ownership"), and pm2 would talk to root's own
-            # daemon instead of the one actually running the API.
-            OWNER=$(stat -c %U "$DEPLOY_PATH")
-            echo "[deploy] $DEPLOY_PATH is owned by $OWNER; SSH user is $(id -un)"
-
-            RELEASE=$(cat <<'EOF'
-            set -euo pipefail
-            cd "$DEPLOY_PATH"
-
-            # Remembered before anything changes, so the rollback below has
-            # somewhere to go back to.
-            PREVIOUS=$(git rev-parse HEAD)
-            echo "[deploy] current revision $PREVIOUS"
-
-            git fetch --prune origin
-            # reset, not pull: the server's checkout is a deployment artefact,
-            # not a working copy. A merge conflict from a hand-edit made at 2am
-            # must not be able to stall a release.
-            git reset --hard "$GITHUB_SHA"
-
-            # --omit=dev because nodemon and cross-env have no place in
-            # production; ecosystem.config.js is what makes that safe.
-            npm ci --omit=dev
-
-            # reload, not restart: PM2 brings the replacement up before
-            # retiring the old process, so a release does not drop requests.
-            pm2 reload ecosystem.config.js --update-env
-
-            # Survives a reboot of the box, and only records a process list
-            # that has just been proven to start.
-            pm2 save
-
-            echo "[deploy] waiting for the new process to answer"
-            for i in $(seq 1 30); do
-              if curl -fsS "http://127.0.0.1:${APP_PORT}/" > /dev/null; then
-                echo "[deploy] healthy on attempt $i"
-                exit 0
-              fi
-              sleep 2
-            done
-
-            # Reached only if the new revision never answered. The old code is
-            # known to have been serving a minute ago, so going back to it is
-            # strictly better than leaving a dead process up while somebody is
-            # found to look at it.
-            echo "[deploy] FAILED health check — rolling back to $PREVIOUS"
-            git reset --hard "$PREVIOUS"
-            npm ci --omit=dev
-            pm2 reload ecosystem.config.js --update-env
-            exit 1
-            EOF
-            )
-
-            {
-              printf 'export GITHUB_SHA=%q DEPLOY_PATH=%q APP_PORT=%q\n' "$GITHUB_SHA" "$DEPLOY_PATH" "$APP_PORT"
-              printf '%s\n' "$RELEASE"
-            } | if [ "$(id -un)" = "$OWNER" ]; then
-              bash -s
-            else
-              # -i gives a login shell, so the owner's PATH (where node, npm and pm2
-              # live) is loaded.
-              sudo -iu "$OWNER" bash -s
-            fi
+          SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
+          SSH_HOST_FINGERPRINT: ${{ secrets.SSH_HOST_FINGERPRINT }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/home/yunush/expenses-tracker-backend' }}
+          APP_PORT: ${{ vars.APP_PORT || '6000' }}
+        run: bash scripts/connect-backend.sh
