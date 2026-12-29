@@ -9,6 +9,7 @@ const { localDateString, startOfLocalDay } = require("../utils/localTime");
 const { normalizePath, classifySource, dayRange, computeFunnel } = require("../utils/siteStats");
 const { GROUP_STATUS, ACTIVITY_TYPES } = require("../constants");
 const Activity = require("../models/activity");
+const { CREATION_SOURCES, isCreationSource, summarizeCreationSources } = require("../utils/groupCreationSource");
 
 /**
  * Site visits and product usage, for the operator's admin screen.
@@ -21,7 +22,8 @@ const Activity = require("../models/activity");
  *    marketing and blog pages.
  *  - **Usage** is read from the collections the product already has: groups
  *    created, expenses added, people joining groups, accounts created,
- *    settlements recorded. Nothing new is collected for it.
+ *    settlements recorded. Source cohorts use an optional coarse label on the
+ *    normal group record and anonymous daily form-open counts.
  *
  * Google Analytics keeps running alongside. This exists so the numbers that
  * matter are one admin page away, not a GA4 report away, and so they include
@@ -84,6 +86,17 @@ const recordVisit = async ({ path, ref, firstToday, firstEver }, now = new Date(
   return true;
 };
 
+/** Aggregate one real dialog open into a bounded, fixed-key daily counter. */
+const recordCreateOpen = async ({ source }, now = new Date()) => {
+  if (!isCreationSource(source)) return false;
+  await SiteVisit.updateOne(
+    { day: today(now), dim: "create_open", key: source },
+    { $inc: { views: 1 } },
+    { upsert: true }
+  );
+  return true;
+};
+
 /** `{ "YYYY-MM-DD": count }` of documents created per local day since `since`. */
 const countByDay = async (Model, since, extraMatch = {}) => {
   const rows = await Model.aggregate([
@@ -130,15 +143,32 @@ const RETURN_TYPES = [ACTIVITY_TYPES.EXPENSE_ADDED, ACTIVITY_TYPES.SETTLEMENT_RE
 const activationFunnel = async (since, now = new Date()) => {
   const groups = await Group.find(
     { createdAt: { $gte: since }, status: { $ne: GROUP_STATUS.DELETED } },
-    { _id: 1, createdAt: 1 }
+    { _id: 1, createdAt: 1, creationSource: 1 }
   ).lean();
-  if (groups.length === 0) return computeFunnel({ groups: [] }, now);
+  if (groups.length === 0) return { ...computeFunnel({ groups: [] }, now), creationSources: summarizeCreationSources() };
 
   const ids = groups.map((g) => g._id);
   const [members, expenses, activity] = await Promise.all([
     Member.aggregate([
       { $match: { groupId: { $in: ids }, isActive: { $ne: false } } },
-      { $group: { _id: "$groupId", n: { $sum: 1 } } },
+      {
+        $group: {
+          _id: "$groupId",
+          n: { $sum: 1 },
+          // Count presence, not values, of a linked device on a non-creator.
+          // A placeholder name alone is not evidence that someone joined.
+          connected: { $sum: { $cond: [
+            { $and: [
+              { $ne: ["$isCreator", true] },
+              { $or: [
+                { $gt: [{ $size: { $ifNull: ["$deviceIds", []] } }, 0] },
+                { $ne: [{ $ifNull: ["$deviceId", ""] }, ""] },
+              ] },
+            ] },
+            1, 0,
+          ] } },
+        },
+      },
     ]),
     Expense.aggregate([
       { $match: { groupId: { $in: ids }, isDeleted: { $ne: true } } },
@@ -158,15 +188,19 @@ const activationFunnel = async (since, now = new Date()) => {
 
   const byId = (rows, field) => Object.fromEntries(rows.map((row) => [String(row._id), row[field]]));
 
-  return computeFunnel(
-    {
-      groups: groups.map((g) => ({ id: String(g._id), createdAt: g.createdAt })),
-      membersByGroup: byId(members, "n"),
-      expensesByGroup: byId(expenses, "n"),
-      activityByGroup: byId(activity, "at"),
-    },
-    now
-  );
+  const cohort = groups.map((g) => ({ id: String(g._id), createdAt: g.createdAt, creationSource: g.creationSource }));
+  return {
+    ...computeFunnel(
+      {
+        groups: cohort,
+        membersByGroup: byId(members, "n"),
+        expensesByGroup: byId(expenses, "n"),
+        activityByGroup: byId(activity, "at"),
+      },
+      now
+    ),
+    creationSources: summarizeCreationSources(cohort, byId(members, "connected")),
+  };
 };
 
 const sum = (rows, field) => rows.reduce((total, row) => total + (row[field] || 0), 0);
@@ -189,6 +223,7 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
     visitDocs,
     topPages,
     sources,
+    createOpens,
     groupsByDay,
     expensesByDay,
     membersByDay,
@@ -205,6 +240,7 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
     SiteVisit.find({ dim: "total", key: "all", day: { $gte: fromDay } }).lean(),
     topKeys("path", fromDay, 20),
     topKeys("source", fromDay, 10),
+    topKeys("create_open", fromDay, CREATION_SOURCES.length),
     countByDay(Group, since),
     countByDay(Expense, since, { isDeleted: { $ne: true } }),
     countByDay(Member, since),
@@ -244,6 +280,9 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
     settlements: sum(rows, "settlements"),
   });
 
+  const { creationSources, ...activation } = funnel;
+  const opensBySource = new Map(createOpens.filter((row) => isCreationSource(row.key)).map((row) => [row.key, row.views]));
+
   return {
     timeZone: TIME_ZONE,
     days,
@@ -262,9 +301,12 @@ const overview = async ({ days = 30 } = {}, now = new Date()) => {
       accounts: totalUsers,
     },
     activeGroups: { last7: activeGroups7, last30: activeGroups30 },
-    // New visitors sit above the funnel's first step: who arrived, then who made a group.
-    funnel: { newVisitors: sum(series, "newVisitors"), ...funnel },
+    // New visitors are not linked to groups, and must never be a funnel denominator.
+    funnel: { newVisitors: sum(series, "newVisitors"), ...activation },
+    creationConversion: {
+      sources: creationSources.map((row) => ({ ...row, dialogOpens: opensBySource.get(row.source) || 0 })),
+    },
   };
 };
 
-module.exports = { recordVisit, overview, activationFunnel, TIME_ZONE };
+module.exports = { recordVisit, recordCreateOpen, overview, activationFunnel, TIME_ZONE };
