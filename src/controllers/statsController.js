@@ -24,6 +24,17 @@ exports.recordVisit = async (req, res) => {
   }
 };
 
+/** `POST /api/stats/group-create-open` — anonymous aggregate counter only. */
+exports.recordCreateOpen = async (req, res) => {
+  res.status(204).end();
+  if (isBot(req.get("user-agent"))) return;
+  try {
+    await siteStatsService.recordCreateOpen(req.body);
+  } catch (err) {
+    logger.warn("[stats] create form open not recorded");
+  }
+};
+
 /** `GET /api/stats/admin/overview?days=30` — operator only (see statsRoutes.js). */
 exports.getOverview = asyncHandler(async (req, res) =>
   ok(res, await siteStatsService.overview(req.validatedQuery))
