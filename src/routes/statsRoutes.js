@@ -6,14 +6,14 @@ const requireAdmin = require("../middlewares/requireAdmin");
 const validate = require("../middlewares/validate");
 const { visitLimiter } = require("../middlewares/rateLimiter");
 const { ValidationError } = require("../errors");
-const { visitBody, overviewQuery } = require("../validators/statsValidators");
+const { visitBody, createOpenBody, overviewQuery } = require("../validators/statsValidators");
 
 const router = express.Router();
 
 /**
  * Visitor and usage numbers.
  *
- * Same split as blogRoutes.js: the one public write is the beacon, and
+ * Same split as blogRoutes.js: the public writes are bounded aggregate beacons, and
  * everything under `/admin` is `requireAuth` then `requireAdmin`, in that order.
  */
 
@@ -40,6 +40,15 @@ router.post(
   parseTextJson,
   validate(visitBody),
   statsController.recordVisit
+);
+
+router.post(
+  "/group-create-open",
+  visitLimiter,
+  express.text({ type: "text/plain", limit: "2kb" }),
+  parseTextJson,
+  validate(createOpenBody),
+  statsController.recordCreateOpen
 );
 
 router.get(
