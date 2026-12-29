@@ -2,6 +2,7 @@ const { z } = require("zod");
 const { trimmedString } = require("./common");
 const { LIMITS, DEFAULT_CURRENCY, BALANCE_CYCLES } = require("../constants");
 const { SUPPORTED_CURRENCIES } = require("../utils/money");
+const { CREATION_SOURCES } = require("../utils/groupCreationSource");
 
 /**
  * Shape only. Whether a code is well-formed, free, or reserved is decided in
@@ -34,6 +35,7 @@ const createGroupSchema = z.object({
   name: trimmedString(LIMITS.GROUP_NAME_MAX, "Group name"),
   description: z.string().trim().max(LIMITS.GROUP_DESC_MAX).optional().default(""),
   creatorName: trimmedString(LIMITS.MEMBER_NAME_MAX, "Your name"),
+  creationSource: z.enum(CREATION_SOURCES).optional(),
   /**
    * An allowlist, not "any three letters".
    *

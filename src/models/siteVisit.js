@@ -14,6 +14,7 @@ const mongoose = require("mongoose");
  *  - dim "total":  key "all", the whole site for the day
  *  - dim "path":   key a cleaned path such as "/blog/split-groceries" or "/g/:code"
  *  - dim "source": key one of search / social / ai / direct / app / other
+ *  - dim "create_open": key is a fixed entry point; views counts form opens, never visitors
  *
  * `day` is a `YYYY-MM-DD` string in the site's time zone (Asia/Kolkata by
  * default), so a day here is the same day the operator means when they say
@@ -22,7 +23,7 @@ const mongoose = require("mongoose");
 const siteVisitSchema = new mongoose.Schema(
   {
     day: { type: String, required: true },
-    dim: { type: String, required: true, enum: ["total", "path", "source"] },
+    dim: { type: String, required: true, enum: ["total", "path", "source", "create_open"] },
     key: { type: String, required: true, maxlength: 120 },
     views: { type: Number, default: 0 },
     visitors: { type: Number, default: 0 },

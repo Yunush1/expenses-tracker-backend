@@ -176,7 +176,7 @@ const computeFunnel = ({ groups, membersByGroup = {}, expensesByGroup = {}, acti
     activationExpenses: ACTIVATION_EXPENSES,
     steps: [
       { key: "created", label: "Groups created", count: created, of: null, pct: null },
-      { key: "shared", label: "A 2nd person joined", count: shared, of: created, pct: rate(shared, created) },
+      { key: "shared", label: "2+ active members", count: shared, of: created, pct: rate(shared, created) },
       {
         key: "activated",
         label: `${ACTIVATION_EXPENSES}+ expenses added`,

@@ -11,6 +11,7 @@ const { cycleOf, canRestoreMonthLock, periodKeyOf } = require("../utils/periodDu
 const { localDateString } = require("../utils/localTime");
 const { generateInviteCode } = require("../utils/inviteCode");
 const { generateJoinCode, normalizeJoinCode, isValidJoinCode } = require("../utils/joinCode");
+const { isCreationSource } = require("../utils/groupCreationSource");
 const {
   toGroupDTO,
   toEntitlementDTO,
@@ -158,6 +159,7 @@ const createGroup = async ({
   description,
   creatorName,
   deviceId,
+  creationSource,
   currency,
   joinCode,
   balanceCycle,
@@ -185,6 +187,7 @@ const createGroup = async ({
         joinCode: resolvedJoinCode,
         currency: currency || DEFAULT_CURRENCY,
         createdByDeviceId: deviceId || null,
+        creationSource: isCreationSource(creationSource) ? creationSource : null,
         memberCount: 1,
         status: GROUP_STATUS.ACTIVE,
         lastActivityAt: new Date(),
