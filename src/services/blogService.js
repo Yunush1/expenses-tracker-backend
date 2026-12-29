@@ -425,21 +425,11 @@ const getPublishedBySlug = async (slug) => {
 };
 
 /**
- * The "keep reading" list: posts sharing a tag, topped up with recent ones.
- *
- * Topped up rather than left short, because the block is how a reader gets to a
- * second article and how a crawler finds the rest of the archive. A post with an
- * unusual tag would otherwise be a dead end.
+ * The "keep reading" list is topical, not a latest-post carousel. A shorter
+ * list (or no list) is preferable to distracting readers and crawlers with
+ * unrelated articles. The repository ranks published metadata and returns cards.
  */
-const getRelated = async (post, limit = 3) => {
-  const related = await blogRepository.findRelated(post, limit);
-  if (related.length >= limit) return related;
-
-  const exclude = [post._id, ...related.map((item) => item._id)];
-  const filler = await blogRepository.findRecent(exclude, limit - related.length);
-
-  return [...related, ...filler];
-};
+const getRelated = (post, limit = 3) => blogRepository.findRelated(post, limit);
 
 module.exports = {
   createPost,
