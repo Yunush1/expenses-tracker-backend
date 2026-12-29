@@ -78,7 +78,7 @@ jobs:
 
       - name: Deployment scripts (syntax and isolated fixture)
         run: |
-          bash -n scripts/connect-backend.sh scripts/deploy-backend.sh tests/deploy-backend.test.sh
+          for script in scripts/connect-backend.sh scripts/deploy-backend.sh tests/deploy-backend.test.sh; do bash -n "$script"; done
           bash tests/deploy-backend.test.sh
 
       # Boot is where the integration failures actually surface: a missing
