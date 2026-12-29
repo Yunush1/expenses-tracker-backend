@@ -1,5 +1,6 @@
 const BlogPost = require("../models/blogPost");
 const { BLOG_STATUS } = require("../constants");
+const { rankRelatedPosts } = require("../utils/blogRelated");
 
 /**
  * Every query the blog makes, in one place (docs/23-BLOG.md).
@@ -146,30 +147,29 @@ const listForRender = () =>
     .lean();
 
 /**
- * Other published posts sharing a tag, for the "keep reading" block.
+ * Topically related published posts, for the "keep reading" block.
  *
- * Internal links are how a crawler discovers an archive and how authority moves
- * between its pages — the same argument `ContentPage.jsx` makes for the static
- * pages. A blog whose posts link only back to the index is a blog of orphans.
+ * Load only the tiny relevance fields across the archive — not bodies, excerpts
+ * or images. This deliberately evaluates old as well as new articles, including
+ * articles without tags. Only fetch card fields for the highest ranked results.
+ * The second PUBLIC predicate matters if a post is unpublished between reads.
+ * Published noindex articles remain public, just as in the existing index.
  */
-const findRelated = (post, limit = 3) =>
-  BlogPost.find({
-    ...PUBLIC,
-    _id: { $ne: post._id },
-    ...(post.tags?.length ? { tags: { $in: post.tags } } : {}),
-  })
-    .select(LIST_FIELDS)
-    .sort({ publishedAt: -1 })
-    .limit(limit)
+const findRelated = async (post, limit = 3) => {
+  if (!Number.isInteger(limit) || limit <= 0) return [];
+  const candidates = await BlogPost.find({ ...PUBLIC, _id: { $ne: post._id } })
+    .select("_id slug title tags publishedAt")
     .lean();
+  const ranked = rankRelatedPosts(post, candidates, limit);
+  if (!ranked.length) return [];
 
-/** Newest published posts, used to backfill "keep reading" when tags find too few. */
-const findRecent = (excludeIds = [], limit = 3) =>
-  BlogPost.find({ ...PUBLIC, _id: { $nin: excludeIds } })
+  const cards = await BlogPost.find({ ...PUBLIC, _id: { $in: ranked.map((item) => item._id) } })
     .select(LIST_FIELDS)
-    .sort({ publishedAt: -1 })
-    .limit(limit)
     .lean();
+  // Mongo's $in does not preserve input order.
+  const byId = new Map(cards.map((card) => [String(card._id), card]));
+  return ranked.map((item) => byId.get(String(item._id))).filter(Boolean);
+};
 
 const create = (data) => BlogPost.create(data);
 
@@ -203,7 +203,6 @@ module.exports = {
   adminSort,
   listForRender,
   findRelated,
-  findRecent,
   create,
   findById,
   deleteById,
