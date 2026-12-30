@@ -158,6 +158,7 @@ const createGroup = async ({
   name,
   description,
   creatorName,
+  initialMemberNames = [],
   deviceId,
   creationSource,
   currency,
@@ -188,7 +189,7 @@ const createGroup = async ({
         currency: currency || DEFAULT_CURRENCY,
         createdByDeviceId: deviceId || null,
         creationSource: isCreationSource(creationSource) ? creationSource : null,
-        memberCount: 1,
+        memberCount: 1 + initialMemberNames.length,
         status: GROUP_STATUS.ACTIVE,
         lastActivityAt: new Date(),
         balanceCycle: cycle,
@@ -210,18 +211,29 @@ const createGroup = async ({
         session
       );
 
-      return { group, member };
+      // These are unclaimed participants, just like names added in MembersPanel.
+      // Keep writes sequential: parallel operations inside Mongo transactions are unsupported.
+      const initialMembers = [];
+      for (const name of initialMemberNames) {
+        initialMembers.push(await memberRepository.create({
+          groupId: group._id, name, deviceIds: [], isCreator: false, isActive: true,
+        }, session));
+      }
+      return { group, member, initialMembers };
     } catch (err) {
-      // Without a replica set there is no transaction to roll back, so compensate
-      // explicitly: a group with no creator is unusable and must not survive.
+      // A standalone Mongo server has no transaction. Remove any partial members
+      // before removing the unpublished group, including the creator's record.
       if (!session) {
-        await groupRepository.deleteHard(group._id).catch(() => null);
+        await memberRepository.deleteByGroup(group._id).catch((cleanupErr) =>
+          logger.error(`[groupService] Member cleanup failed for group ${group._id}: ${cleanupErr.message}`));
+        await groupRepository.deleteHard(group._id).catch((cleanupErr) =>
+          logger.error(`[groupService] Group cleanup failed for ${group._id}: ${cleanupErr.message}`));
       }
       throw err;
     }
   });
 
-  const { group, member } = result;
+  const { group, member, initialMembers } = result;
 
   await activityService.record({
     groupId: group._id,
@@ -238,6 +250,16 @@ const createGroup = async ({
     message: `${member.name} joined the group`,
     metadata: { memberId: String(member._id) },
   });
+
+  for (const initialMember of initialMembers) {
+    await activityService.record({
+      groupId: group._id,
+      type: ACTIVITY_TYPES.MEMBER_ADDED,
+      actor: member,
+      message: `${member.name} added ${initialMember.name}`,
+      metadata: { memberId: String(initialMember._id), memberName: initialMember.name },
+    });
+  }
 
   /**
    * The id, never the invite code.

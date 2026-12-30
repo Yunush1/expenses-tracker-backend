@@ -35,6 +35,8 @@ const createGroupSchema = z.object({
   name: trimmedString(LIMITS.GROUP_NAME_MAX, "Group name"),
   description: z.string().trim().max(LIMITS.GROUP_DESC_MAX).optional().default(""),
   creatorName: trimmedString(LIMITS.MEMBER_NAME_MAX, "Your name"),
+  initialMemberNames: z.array(trimmedString(LIMITS.MEMBER_NAME_MAX, "Member name"))
+    .max(Math.min(20, LIMITS.MAX_MEMBERS_PER_GROUP - 1), "Add up to 20 people at creation").optional().default([]),
   creationSource: z.enum(CREATION_SOURCES).optional(),
   /**
    * An allowlist, not "any three letters".
