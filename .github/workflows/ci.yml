@@ -117,6 +117,7 @@ jobs:
           SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
           SSH_HOST_FINGERPRINT: ${{ secrets.SSH_HOST_FINGERPRINT }}
           SSH_PORT: ${{ vars.SSH_PORT || '22' }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/home/yunush/expenses-tracker-backend' }}
-          APP_PORT: ${{ vars.APP_PORT || '6000' }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/home/astrowala/expenses-tracker-backend' }}
+          APP_PORT: ${{ vars.APP_PORT || '6900' }}
+          PM2_APP_NAME: ${{ vars.PM2_APP_NAME }}
         run: bash scripts/connect-backend.sh

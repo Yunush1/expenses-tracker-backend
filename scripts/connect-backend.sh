@@ -6,17 +6,18 @@ umask 077
 
 fail() { printf '::error::%s\n' "$*" >&2; exit 1; }
 
-for name in SSH_HOST SSH_USER SSH_KEY SSH_HOST_FINGERPRINT GITHUB_SHA DEPLOY_PATH APP_PORT SSH_PORT; do
+for name in SSH_HOST SSH_USER SSH_KEY SSH_HOST_FINGERPRINT GITHUB_SHA DEPLOY_PATH APP_PORT SSH_PORT PM2_APP_NAME; do
   [[ -n "${!name:-}" ]] || fail "Required production configuration is missing: $name."
 done
 
 [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] || fail "SSH_HOST must be a single hostname or IP address."
-[[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$SSH_USER" != root ]] || fail "SSH_USER must be the non-root checkout and PM2 owner."
+[[ "$SSH_USER" == astrowala ]] || fail "SSH_USER must be astrowala, the existing non-root Splitly checkout and PM2 owner."
 [[ "$SSH_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail "Set SSH_HOST_FINGERPRINT to the trusted host key's SHA256 fingerprint."
 [[ "$SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( SSH_PORT <= 65535 )) || fail "SSH_PORT is invalid."
-[[ "$APP_PORT" == 6000 ]] || fail "APP_PORT must be 6000 for Splitly's backend. Update or remove the old APP_PORT variable."
+[[ "$APP_PORT" == 6900 ]] || fail "APP_PORT must be 6900 for Splitly's backend on the migrated VPS. The listener on 6000 belongs to another app."
 [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || fail "GITHUB_SHA must be the full tested commit SHA."
-[[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9_./-]+$ && "$DEPLOY_PATH" != *"/../"* && "$DEPLOY_PATH" != */.. ]] || fail "DEPLOY_PATH must be a safe absolute checkout path."
+[[ "$DEPLOY_PATH" == /home/astrowala/expenses-tracker-backend ]] || fail "DEPLOY_PATH must be /home/astrowala/expenses-tracker-backend on the migrated VPS."
+[[ "$PM2_APP_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && "$PM2_APP_NAME" != all ]] || fail "Set PM2_APP_NAME to the verified single Splitly process name, not all."
 [[ "$SSH_KEY" == *"-----BEGIN "*PRIVATE\ KEY-----* && "$SSH_KEY" == *"-----END "*PRIVATE\ KEY-----* ]] || fail "SSH_KEY must hold the whole private key, not its public half."
 
 tmp="$(mktemp -d)"
@@ -67,7 +68,7 @@ unset SSH_KEY SSH_PASSPHRASE
 rm -f -- "$tmp/askpass"
 
 # Each positional value has already passed a strict alphabet check. Only
-# these three non-secret deployment values reach the server; the ssh-agent
+# these four non-secret deployment values reach the server; the ssh-agent
 # is not forwarded and production environment files remain server-held.
 ssh -F /dev/null \
   -o BatchMode=yes -o StrictHostKeyChecking=yes \
@@ -76,4 +77,4 @@ ssh -F /dev/null \
   -o ClearAllForwardings=yes -o ConnectTimeout=15 \
   -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
   -p "$SSH_PORT" -l "$SSH_USER" "$SSH_HOST" \
-  "bash -s -- $GITHUB_SHA $DEPLOY_PATH $APP_PORT" < scripts/deploy-backend.sh
+  "bash -s -- $GITHUB_SHA $DEPLOY_PATH $APP_PORT $PM2_APP_NAME" < scripts/deploy-backend.sh
