@@ -9,7 +9,8 @@ export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes'
 release_sha="${1:-}"
 deploy_path="${2:-}"
 app_port="${3:-}"
-app_name=backend
+app_name="${4:-}"
+app_id=""
 stage=""
 previous=""
 previous_pid=""
@@ -21,11 +22,12 @@ log() { printf '[deploy] %s\n' "$*"; }
 fail() { log "ERROR: $*" >&2; exit 1; }
 
 [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || fail "Expected full tested commit SHA."
-[[ "$deploy_path" =~ ^/[A-Za-z0-9_./-]+$ && "$app_port" == 6000 ]] || fail "Expected explicit checkout path and backend port 6000."
+[[ "$deploy_path" =~ ^/[A-Za-z0-9_./-]+$ && "$deploy_path" != *"/../"* && "$deploy_path" != */.. && "$app_port" == 6900 ]] || fail "Expected explicit checkout path and Splitly backend port 6900."
+[[ "$app_name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && "$app_name" != all ]] || fail "Expected the verified exact PM2 app name."
 [[ "$(id -u)" != 0 ]] || fail "SSH must log in directly as the non-root backend owner."
 [[ -d "$deploy_path/.git" && ! -L "$deploy_path/.git" ]] || fail "Backend checkout is missing or is not a normal git checkout."
 cd -- "$deploy_path"
-deploy_path="$(pwd -P)"
+[[ "$(pwd -P)" == "$deploy_path" ]] || fail "Backend checkout path must resolve to itself, not a symlink."
 [[ "$(stat -c %u "$deploy_path")" == "$(id -u)" &&
    "$(stat -c %u "$deploy_path/.git")" == "$(id -u)" ]] || fail "SSH user does not own the checkout."
 for tool in git node npm pm2 curl ss flock ps readlink tar mktemp; do
@@ -49,18 +51,54 @@ case "$(git remote get-url origin)" in
   *) fail "origin is not the intended backend repository; review its configuration." ;;
 esac
 
-# PM2 CLI's environment dump can include secrets. Inspect only its numeric
-# process ID and /proc's working-directory link; never dump pm2 env or jlist.
+# The configured name selects exactly one PM2 slot in this owner's daemon.
+# Resolve its numeric ID on every release; IDs and OS PIDs can change after a
+# reboot. PM2's machine-readable list includes env fields, so pipe it directly
+# through a local parser. The parser emits ONLY the matching numeric ID and PID;
+# raw JSON, secrets, other process metadata and parsing errors never reach logs.
+target_descriptor() {
+  pm2 jlist 9>&- 2>/dev/null |
+    node -e '
+      const [name, cwd] = process.argv.slice(1);
+      let input = "";
+      process.stdin.on("data", c => input += c);
+      process.stdin.on("end", () => {
+        try {
+          const apps = JSON.parse(input);
+          if (!Array.isArray(apps)) return process.exit(1);
+          const matches = apps.filter(app => app?.name === name);
+          if (matches.length !== 1) return process.exit(1);
+          const app = matches[0];
+          if (app.pm2_env?.pm_cwd !== cwd ||
+              !Number.isSafeInteger(app.pm_id) || app.pm_id < 0) return process.exit(1);
+          const pid = Number.isSafeInteger(app.pid) && app.pid > 0 ? app.pid : 0;
+          process.stdout.write(String(app.pm_id) + " " + String(pid));
+        } catch { process.exit(1); }
+      });' "$app_name" "$deploy_path" 2>/dev/null
+}
+
 backend_pid() {
-  local pid
-  pid="$(pm2 pid "$app_name" 9>&- 2>/dev/null)" || return 1
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  local descriptor id pid
+  descriptor="$(target_descriptor)" || return 1
+  read -r id pid <<< "$descriptor"
+  [[ "$id" == "$app_id" && "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   [[ "$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" == "$deploy_path" ]] || return 1
+  [[ "$(stat -c %u "/proc/$pid" 2>/dev/null)" == "$(id -u)" ]] || return 1
   printf '%s\n' "$pid"
 }
 
+reload_target() {
+  local descriptor id unused_pid
+  descriptor="$(target_descriptor)" || return 1
+  read -r id unused_pid <<< "$descriptor"
+  [[ "$id" == "$app_id" ]] || return 1
+  # An exact ID avoids PM2 matching a different app's namespace/name. Even
+  # during rollback, a repurposed/missing slot must fail instead of being reloaded.
+  pm2 reload "$app_id" 9>&- >/dev/null 2>&1
+}
+
 # The PM2-managed process may be npm, whose child is the actual Node listener.
-# Verify *every visible listener* on 6000 belongs to that process tree, not to
+# Verify *every visible listener* on 6900 belongs to that process tree, not to
 # a different process which happens to serve a successful health response.
 is_descendant() {
   local pid="$1" ancestor="$2" parent i
@@ -89,7 +127,7 @@ healthy() {
   done <<<"$lines"
   # Check the documented success body; do not print response data.
   curl --noproxy '*' --max-time 3 -fsS "http://127.0.0.1:$app_port/" 2>/dev/null |
-    node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{try{process.exit(JSON.parse(s)?.status==="success"?0:1)}catch{process.exit(1)}})' 
+    node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{try{const body=JSON.parse(s);process.exit(body?.status==="success"&&body?.message==="Expense Sharing API is running"?0:1)}catch{process.exit(1)}})' 
 }
 
 wait_healthy() {
@@ -110,8 +148,10 @@ wait_healthy() {
 }
 
 previous="$(git rev-parse HEAD)"
-previous_pid="$(backend_pid)" || fail "PM2 backend is not running as this checkout owner."
-healthy "$previous_pid" || fail "The current backend is not the healthy listener on port 6000. Recover it before automatic releases."
+descriptor="$(target_descriptor)" || fail "PM2_APP_NAME must match exactly one existing process with this checkout as its configured cwd."
+read -r app_id _ <<< "$descriptor"
+previous_pid="$(backend_pid)" || fail "The identified PM2 backend is not running as this checkout owner."
+healthy "$previous_pid" || fail "The identified PM2 backend does not own the healthy Splitly listener on port 6900. Recover it before automatic releases."
 [[ -d node_modules && ! -L node_modules ]] || fail "Expected existing local node_modules for safe dependency rollback."
 [[ "$(stat -c %d node_modules)" == "$(stat -c %d .git)" ]] || fail "Dependency and staging directories must be on the same filesystem."
 
@@ -185,7 +225,7 @@ cleanup() {
     fi
     if (( rollback_ok )); then
       current_pid="$(backend_pid 2>/dev/null)" || current_pid=""
-      pm2 reload "$app_name" 9>&- && wait_healthy "$current_pid" || rollback_ok=0
+      reload_target && wait_healthy "$current_pid" || rollback_ok=0
     fi
     if (( rollback_ok )); then
       log "Rolled back and verified previous backend is healthy."
@@ -236,8 +276,9 @@ mv -- "$stage/node_modules" node_modules
 
 # Preserve exactly the existing backend PM2 definition (which may be npm or
 # direct node); never restart another name or update its environment from SSH.
+[[ "$(backend_pid)" == "$previous_pid" ]] && healthy "$previous_pid" || fail "The identified live process changed before reload."
 reload_attempted=1
-pm2 reload "$app_name" 9>&-
-wait_healthy "$previous_pid" || fail "New backend did not reach stable health on port 6000."
+reload_target || fail "The verified PM2 slot could not be safely reloaded."
+wait_healthy "$previous_pid" || fail "New backend did not reach stable health on port 6900."
 [[ "$(git rev-parse HEAD)" == "$release_sha" ]] || fail "Checkout changed during release."
 log "Released tested master $release_sha; backend verified healthy."
